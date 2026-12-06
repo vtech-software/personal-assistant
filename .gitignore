@@ -1,0 +1,21 @@
+# Build output (rebuilt by cargo; never upload)
+/target/
+**/target/
+*.pdb
+
+# Private data that should never be uploaded
+*.csv
+.env
+*_config.json
+
+# Editor / OS clutter
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini
+
+# Google sign-in files (kept in %APPDATA%, never upload)
+client_secret*.json
+google_client.json
+google_token.json
+*.db
