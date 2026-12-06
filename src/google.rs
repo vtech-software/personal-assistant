@@ -249,6 +249,60 @@ fn api_get(url: &str, query: &[(&str, String)]) -> Result<Value, String> {
 
 // ------------------------------------------------------------ calendar
 
+/// Extra calendars (by name, e.g. "home") shown alongside the main one.
+static EXTRA_CALENDARS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+pub fn set_extra_calendars(names: &str) {
+    let list: Vec<String> = names
+        .split(',')
+        .map(|n| n.trim().to_lowercase())
+        .filter(|n| !n.is_empty())
+        .collect();
+    if let Ok(mut g) = EXTRA_CALENDARS.lock() {
+        *g = list;
+    }
+}
+
+pub struct CalendarInfo {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+    pub primary: bool,
+}
+
+/// Every calendar the account can see (main, "Other calendars", shared ones).
+pub fn calendar_list() -> Result<Vec<CalendarInfo>, String> {
+    let v = api_get(
+        "https://www.googleapis.com/calendar/v3/users/me/calendarList",
+        &[("minAccessRole", "reader".into()), ("maxResults", "250".into())],
+    )?;
+    Ok(v["items"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|c| CalendarInfo {
+            id: c["id"].as_str().unwrap_or("").to_string(),
+            name: c["summaryOverride"].as_str().or(c["summary"].as_str()).unwrap_or("").to_string(),
+            color: c["backgroundColor"].as_str().unwrap_or("#3D7BF5").to_string(),
+            primary: c["primary"].as_bool().unwrap_or(false),
+        })
+        .collect())
+}
+
+fn sort_key(start: &str) -> i64 {
+    if let Ok(t) = chrono::DateTime::parse_from_rfc3339(start) {
+        return t.timestamp();
+    }
+    chrono::NaiveDate::parse_from_str(start, "%Y-%m-%d")
+        .ok()
+        .and_then(|d| d.and_hms_opt(0, 0, 0))
+        .and_then(|d| d.and_local_timezone(chrono::Local).single())
+        .map(|t| t.timestamp())
+        .unwrap_or(i64::MAX)
+}
+
+/// Events from the main calendar plus any extra calendars chosen in Settings.
 pub fn calendar_events(args: &Value) -> Result<Value, String> {
     let now = chrono::Local::now();
     let start = args["start_date"]
@@ -264,31 +318,60 @@ pub fn calendar_events(args: &Value) -> Result<Value, String> {
         ("timeMax", end.to_rfc3339()),
         ("singleEvents", "true".into()),
         ("orderBy", "startTime".into()),
-        ("maxResults", "50".into()),
+        ("maxResults", "100".into()),
     ];
     if let Some(s) = args["search"].as_str().filter(|s| !s.trim().is_empty()) {
         q.push(("q", s.to_string()));
     }
-    let v = api_get("https://www.googleapis.com/calendar/v3/calendars/primary/events", &q)?;
-    let events: Vec<Value> = v["items"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
-        .iter()
-        .map(|e| {
-            json!({
-                "title": e["summary"],
-                "start": e["start"]["dateTime"].as_str().or(e["start"]["date"].as_str()),
-                "end": e["end"]["dateTime"].as_str().or(e["end"]["date"].as_str()),
-                "all_day": e["start"]["date"].is_string(),
-                "location": e["location"],
-                "description": e["description"].as_str().map(|d| d.chars().take(300).collect::<String>()),
-            })
-        })
-        .collect();
+
+    // Which calendars to read: the main one plus extras matched by name.
+    let wanted = EXTRA_CALENDARS.lock().map(|g| g.clone()).unwrap_or_default();
+    let all = calendar_list().unwrap_or_default();
+    let mut cals: Vec<(String, String, String)> = Vec::new(); // id, name, color
+    match all.iter().find(|c| c.primary) {
+        Some(p) => cals.push((p.id.clone(), p.name.clone(), p.color.clone())),
+        None => cals.push(("primary".into(), "Main".into(), "#3D7BF5".into())),
+    }
+    let mut missing = Vec::new();
+    for w in &wanted {
+        match all.iter().find(|c| !c.primary && c.name.to_lowercase() == *w) {
+            Some(c) => cals.push((c.id.clone(), c.name.clone(), c.color.clone())),
+            None => missing.push(w.clone()),
+        }
+    }
+
+    let mut events: Vec<Value> = Vec::new();
+    let mut errors: Vec<String> = Vec::new();
+    for (i, (id, name, color)) in cals.iter().enumerate() {
+        let url = format!("https://www.googleapis.com/calendar/v3/calendars/{}/events", pct(id));
+        match api_get(&url, &q) {
+            Ok(v) => {
+                for e in v["items"].as_array().cloned().unwrap_or_default() {
+                    events.push(json!({
+                        "title": e["summary"],
+                        "start": e["start"]["dateTime"].as_str().or(e["start"]["date"].as_str()),
+                        "end": e["end"]["dateTime"].as_str().or(e["end"]["date"].as_str()),
+                        "all_day": e["start"]["date"].is_string(),
+                        "location": e["location"],
+                        "description": e["description"].as_str().map(|d| d.chars().take(300).collect::<String>()),
+                        "calendar": name,
+                        "main_calendar": i == 0,
+                        "color": color,
+                    }));
+                }
+            }
+            Err(e) => errors.push(format!("{name}: {e}")),
+        }
+    }
+    if events.is_empty() && !errors.is_empty() {
+        return Err(errors.join("; "));
+    }
+    events.sort_by_key(|e| sort_key(e["start"].as_str().unwrap_or("")));
     Ok(json!({
         "from": start.to_rfc3339(),
         "to": end.to_rfc3339(),
+        "calendars": cals.iter().map(|c| c.1.clone()).collect::<Vec<_>>(),
+        "calendars_not_found": missing,
         "count": events.len(),
         "events": events
     }))

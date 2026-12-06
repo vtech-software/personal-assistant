@@ -9,8 +9,11 @@ use std::io::{BufRead, BufReader};
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
+/// Where Ollama listens on this PC.
+pub const BASE: &str = "http://localhost:11434";
+
 /// Max model→tool→model rounds per user message.
-const MAX_TOOL_ROUNDS: usize = 5;
+const MAX_TOOL_ROUNDS: usize = 8;
 
 #[derive(Serialize, Clone)]
 pub struct ChatMsg {
@@ -23,6 +26,8 @@ pub enum Event {
     /// Throw away text streamed so far (the model switched to calling a tool).
     Clear,
     Status(String),
+    /// A tool Jarvis just ran (for the "Searched the web" labels)
+    Tool(String),
     Done,
     Error(String),
 }
@@ -93,7 +98,7 @@ pub fn stream_chat(
                     "model": model,
                     "messages": convo,
                     "stream": true,
-                    "options": { "num_ctx": 8192 }
+                    "options": { "num_ctx": 16384 }
                 });
                 // On the last round, withhold tools so the model must answer.
                 if use_tools && round < MAX_TOOL_ROUNDS {
@@ -152,6 +157,7 @@ pub fn stream_chat(
                         args = serde_json::from_str(s).unwrap_or(Value::Null);
                     }
                     send(Event::Status(tools::label(&name).to_string()));
+                    send(Event::Tool(name.clone()));
                     let output = tools::execute(&name, &args);
                     convo.push(json!({ "role": "tool", "tool_name": name, "content": output }));
                 }
@@ -164,4 +170,84 @@ pub fn stream_chat(
             Err(e) => Event::Error(e),
         });
     });
+}
+
+/// Vector embeddings for several texts at once (Ollama /api/embed).
+pub fn embed(base: &str, model: &str, inputs: &[String]) -> Result<Vec<Vec<f32>>, String> {
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(120))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client
+        .post(format!("{base}/api/embed"))
+        .json(&json!({ "model": model, "input": inputs, "truncate": true }))
+        .send()
+        .map_err(|_| "Could not reach Ollama".to_string())?;
+    let status = resp.status();
+    let v: Value = resp.json().map_err(|e| e.to_string())?;
+    if !status.is_success() {
+        return Err(v["error"].as_str().unwrap_or("embedding failed").to_string());
+    }
+    let out: Vec<Vec<f32>> = v["embeddings"]
+        .as_array()
+        .ok_or("no embeddings returned")?
+        .iter()
+        .map(|e| {
+            e.as_array()
+                .map(|a| a.iter().filter_map(|x| x.as_f64()).map(|x| x as f32).collect())
+                .unwrap_or_default()
+        })
+        .collect();
+    if out.len() != inputs.len() {
+        return Err("embedding count mismatch".into());
+    }
+    Ok(out)
+}
+
+/// One short, non-streaming answer (used for small background jobs).
+pub fn complete(base: &str, model: &str, system: &str, user: &str, json_mode: bool) -> Result<String, String> {
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(180))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let mut body = json!({
+        "model": model,
+        "stream": false,
+        "messages": [
+            { "role": "system", "content": system },
+            { "role": "user", "content": user }
+        ],
+        "options": { "num_ctx": 4096, "temperature": 0.1 }
+    });
+    if json_mode {
+        body["format"] = json!("json");
+    }
+    let resp = client
+        .post(format!("{base}/api/chat"))
+        .json(&body)
+        .send()
+        .map_err(|_| "Could not reach Ollama".to_string())?;
+    let v: Value = resp.json().map_err(|e| e.to_string())?;
+    if let Some(e) = v["error"].as_str() {
+        return Err(e.to_string());
+    }
+    Ok(v["message"]["content"].as_str().unwrap_or("").trim().to_string())
+}
+
+/// Downloads a model through Ollama (blocking; can take minutes).
+pub fn pull(base: &str, model: &str) -> Result<(), String> {
+    let client = reqwest::blocking::Client::builder()
+        .timeout(None::<Duration>)
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client
+        .post(format!("{base}/api/pull"))
+        .json(&json!({ "model": model, "stream": false }))
+        .send()
+        .map_err(|_| "Could not reach Ollama".to_string())?;
+    let v: Value = resp.json().map_err(|e| e.to_string())?;
+    if let Some(e) = v["error"].as_str() {
+        return Err(e.to_string());
+    }
+    Ok(())
 }

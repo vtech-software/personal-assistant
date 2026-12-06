@@ -1,12 +1,12 @@
 [package]
 name = "personal-assistant"
-version = "0.3.0"
+version = "0.9.1"
 edition = "2021"
 description = "Local personal digital assistant: chat window + Ollama + SQLite memory"
 authors = ["V-tech Software LLC"]
 
 [dependencies]
-eframe = "0.31"
+eframe = { version = "0.31", features = ["persistence"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
@@ -16,6 +16,15 @@ sha2 = "0.10"
 base64 = "0.22"
 rand = "0.8"
 webbrowser = "1"
+egui_extras = { version = "0.31", features = ["image"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+egui_commonmark = { version = "0.20", default-features = false, features = ["pulldown_cmark"] }
+
+[build-dependencies]
+winresource = "0.1"
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"
 
 [profile.release]
 opt-level = 3

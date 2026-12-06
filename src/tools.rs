@@ -88,6 +88,54 @@ pub fn definitions() -> Value {
             }
         }
     ]);
+    defs.as_array_mut().unwrap().push(json!({
+        "type": "function",
+        "function": {
+            "name": "read_webpage",
+            "description": "Open a web page and return its main text. Use it to read a page found with web_search, or a link the user gives.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "url": { "type": "string", "description": "Full address starting with https://" }
+                },
+                "required": ["url"]
+            }
+        }
+    }));
+    if crate::web::search_enabled() {
+        defs.as_array_mut().unwrap().push(json!({
+            "type": "function",
+            "function": {
+                "name": "web_search",
+                "description": "Search the internet. Use for general research, current events, news, facts that may have changed, products, how-to questions, or anything you are not sure about. Returns titles, links and snippets; use read_webpage on the best links for details.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": { "type": "string", "description": "Search words, like a Google search" },
+                        "topic": { "type": "string", "enum": ["general", "news"], "description": "Use 'news' for recent events" },
+                        "max_results": { "type": "integer", "description": "1-10, default 6" }
+                    },
+                    "required": ["query"]
+                }
+            }
+        }));
+    }
+    if crate::recall::ready() {
+        defs.as_array_mut().unwrap().push(json!({
+            "type": "function",
+            "function": {
+                "name": "search_past_chats",
+                "description": "Search the user's earlier conversations with you by meaning. Use when they refer to something discussed before (\"what did we decide about…\", \"remember when…\", \"last time\").",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": { "type": "string", "description": "What to look for, in plain words" }
+                    },
+                    "required": ["query"]
+                }
+            }
+        }));
+    }
     if crate::google::is_connected() {
         let list = defs.as_array_mut().unwrap();
         list.push(json!({
@@ -131,6 +179,9 @@ pub fn label(name: &str) -> &'static str {
         "get_crypto_price" => "Getting crypto prices…",
         "get_calendar_events" => "Checking your calendar…",
         "search_contacts" => "Searching your contacts…",
+        "web_search" => "Searching the web…",
+        "read_webpage" => "Reading a web page…",
+        "search_past_chats" => "Searching past chats…",
         _ => "Working…",
     }
 }
@@ -143,6 +194,9 @@ pub fn execute(name: &str, args: &Value) -> String {
         "get_crypto_price" => Ok(crypto(&string_list(&args["symbols"]))),
         "get_calendar_events" => crate::google::calendar_events(args),
         "search_contacts" => crate::google::search_contacts(args),
+        "web_search" => crate::web::search(args),
+        "read_webpage" => crate::web::read_page(args),
+        "search_past_chats" => crate::recall::tool(crate::ollama::BASE, args),
         other => Err(format!("unknown tool {other}")),
     };
     match result {
@@ -205,7 +259,7 @@ fn weather_text(code: i64) -> &'static str {
     }
 }
 
-fn weather(location: &str) -> Result<Value, String> {
+pub fn weather(location: &str) -> Result<Value, String> {
     let location = location.trim();
     if location.is_empty() {
         return Err("no location given".into());
@@ -292,7 +346,7 @@ fn weather(location: &str) -> Result<Value, String> {
 
 // ---------------------------------------------------------------- stocks
 
-fn stocks(symbols: &[String]) -> Value {
+pub fn stocks(symbols: &[String]) -> Value {
     if symbols.is_empty() {
         return json!({ "error": "no symbols given" });
     }
@@ -344,7 +398,7 @@ fn stock_one(symbol: &str) -> Value {
 
 // ---------------------------------------------------------------- crypto
 
-fn crypto(symbols: &[String]) -> Value {
+pub fn crypto(symbols: &[String]) -> Value {
     if symbols.is_empty() {
         return json!({ "error": "no symbols given" });
     }
