@@ -28,7 +28,19 @@ try {
 Write-Host "== 2/3 Model $Model (about 17 GB) ==" -ForegroundColor Cyan
 ollama pull $Model
 
+# Voice input builds whisper.cpp from source, which needs CMake.
+if (-not (Get-Command cmake -ErrorAction SilentlyContinue)) {
+    winget install --id Kitware.CMake -e --accept-source-agreements --accept-package-agreements
+    Refresh-Path
+    if (-not (Get-Command cmake -ErrorAction SilentlyContinue)) { $env:Path += ";C:\Program Files\CMake\bin" }
+}
+
 Write-Host "== 3/3 Building the app ==" -ForegroundColor Cyan
+# ...and LLVM (libclang) to generate its C bindings.
+if (-not (Test-Path "C:\Program Files\LLVM\bin\libclang.dll")) {
+    winget install --id LLVM.LLVM -e --accept-source-agreements --accept-package-agreements
+}
+$env:LIBCLANG_PATH = "C:\Program Files\LLVM\bin"
 cargo build --release
 
 Write-Host ""

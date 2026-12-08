@@ -20,9 +20,9 @@ room for context), and builds the app. Then run:
 
 - **Left:** your chats (Today / Yesterday / Previous 7 days / Earlier) with search; Memory and Settings at the bottom.
 - **Middle:** the conversation. Replies are formatted (headings, lists, tables, links) and show what Jarvis did, e.g. "Searched the web · 2", "Read 3 pages". A new chat starts with one-click suggestions.
-- **Right (Live panel, show/hide in the header):** weather for your home town, your next Google Calendar events, a crypto/stock watchlist and your web search allowance. Refreshes every 15 minutes or with the refresh button. Set your name, home town and watchlist in Settings.
+- **Right (Live panel, show/hide in the header):** weather for your home town, your next Google Calendar events, and a crypto/stock watchlist at the bottom. Refreshes every 15 minutes or with the refresh button. Set your name, home town and watchlist in Settings.
 
-- **Bottom status bar:** AI model status (green = ready on your GPU), Google connection, chat and memory counts, and the app version. (Web search usage is in the Live panel.)
+- **Bottom status bar:** AI model status (green = ready on your GPU), Google connection, a **video card memory meter** (used / total, refreshed every 3 seconds; hover it to see how much each AI model holds and the card's busy %), chat and memory counts, and the app version. The meter turns amber above 90%, and red above 97% or when part of an AI model has spilled onto the processor (answers get slower). (Web searches left this month show in the header; details in Settings.)
 - **Extra Google calendars:** Settings → "Also show these calendars" (default `home`) adds calendars from Google's "Other calendars" list to the Live panel, the briefing and Jarvis's answers, each in its Google colour.
 
 - **Window memory:** Jarvis reopens at the size and position you left it (and keeps your sidebar/panel widths). Saved in `%APPDATA%\Jarvis\data`; delete that folder to reset the layout.
@@ -41,6 +41,23 @@ room for context), and builds the app. Then run:
   Every chat sees these facts. View or remove them under **Memory**.
 - **Model** dropdown lists every model installed in Ollama (`ollama pull <name>` to add more).
 - **Settings** lets you rename the assistant.
+
+## Voice ("Hey Jarvis")
+
+Talk to Jarvis hands-free through your headset; typing still works the same.
+
+- Say **"Hey Jarvis, what's on my calendar today?"** in one go, or say **"Hey Jarvis"**, wait for the beep, then ask (you have about 8 seconds).
+- The chip next to "Live tools" shows what voice is doing: *Say "Hey Jarvis"* (waiting), *Hearing you…*, *Understanding…*, *Listening — go ahead*. Click it to turn listening off or on.
+- Your words are turned into text on this PC by Whisper (whisper.cpp, on the CPU so the GPU stays free for Ollama) and sent as a normal chat message, so voice chats are saved like typed ones. Talk that doesn't start with "Jarvis" is ignored and never saved or sent anywhere. Windows shows the microphone-in-use icon while listening is on.
+- If you ask while Jarvis is still answering, your request is sent as soon as the answer finishes.
+- **Settings → Voice:** turn listening on/off, pick your headset microphone, choose the speech model and download it once (Base ≈ 148 MB, fastest; Small ≈ 488 MB, more accurate, the default). Renaming the assistant changes the wake word too.
+- Models are saved in `%APPDATA%\PersonalAssistant\whisper`.
+- **Spoken replies:** Jarvis reads its answer aloud (starting with the first sentence while the rest is still being written) using **Piper**, a local voice. By default it speaks when you asked by voice; Settings → Voice → "Read replies aloud" can make it *Always* or *Off*. Pick a voice (Cori – British female, high quality, the default; or Ryan – American male), set the speed, download once (about 115 MB) and click **Test voice**.
+- To interrupt: say **"Hey Jarvis"** (or "Hey Jarvis, stop"), press **Esc**, or click **Stop talking**. Code blocks, tables and web addresses are skipped when reading aloud.
+- Piper is saved in `%APPDATA%\PersonalAssistant\piper`.
+- Building needs **CMake** and **LLVM** (Rebuild.cmd and setup install them with winget if missing). The first build after adding voice compiles whisper.cpp and takes several extra minutes. If you build with `cargo` yourself instead of Rebuild.cmd, first run `set "LIBCLANG_PATH=C:\Program Files\LLVM\bin"` in that window.
+
+Code: `src/voice.rs` (listening), `src/tts.rs` (speaking).
 
 ## Live tools
 
@@ -87,4 +104,4 @@ Database tables: `conversations`, `messages`, `facts`, `settings`.
 
 ## Next steps
 
-Tools (weather, calendar, reminders), search over old chats, and voice — see the build plan doc.
+Vivint home security: live camera feeds and controls (via Home Assistant).

@@ -12,6 +12,12 @@ use std::time::Duration;
 /// Where Ollama listens on this PC.
 pub const BASE: &str = "http://localhost:11434";
 
+/// Keep the model loaded on the GPU between questions (reloading a big model takes several seconds).
+const KEEP_ALIVE: &str = "60m";
+/// Every request to the main model must use the same context size: when it changes,
+/// Ollama reloads the whole model (about 7 seconds on this PC).
+const NUM_CTX: u32 = 16384;
+
 /// Max model→tool→model rounds per user message.
 const MAX_TOOL_ROUNDS: usize = 8;
 
@@ -37,11 +43,18 @@ struct StreamLine {
     message: Option<StreamMsg>,
     done: Option<bool>,
     error: Option<String>,
+    // Timing figures Ollama sends with the last line (nanoseconds).
+    load_duration: Option<u64>,
+    prompt_eval_count: Option<u64>,
+    prompt_eval_duration: Option<u64>,
+    eval_count: Option<u64>,
+    eval_duration: Option<u64>,
 }
 
 #[derive(Deserialize)]
 struct StreamMsg {
     content: Option<String>,
+    thinking: Option<String>,
     tool_calls: Option<Vec<Value>>,
 }
 
@@ -75,6 +88,7 @@ pub fn stream_chat(
     model: String,
     messages: Vec<ChatMsg>,
     use_tools: bool,
+    quick: bool,
     tx: Sender<Event>,
     ctx: egui::Context,
 ) {
@@ -93,30 +107,47 @@ pub fn stream_chat(
                 .map(|m| json!({ "role": m.role, "content": m.content }))
                 .collect();
 
+            // `quick`: skip the model's hidden "thinking" step so the answer starts right away.
+            let mut no_think = quick;
             for round in 0..=MAX_TOOL_ROUNDS {
-                let mut body = json!({
-                    "model": model,
-                    "messages": convo,
-                    "stream": true,
-                    "options": { "num_ctx": 16384 }
-                });
-                // On the last round, withhold tools so the model must answer.
-                if use_tools && round < MAX_TOOL_ROUNDS {
-                    body["tools"] = tools::definitions();
-                }
-                let resp = client
-                    .post(format!("{base}/api/chat"))
-                    .json(&body)
-                    .send()
-                    .map_err(|_| "Could not reach Ollama. Is it running?".to_string())?;
-                if !resp.status().is_success() {
+                let asked = std::time::Instant::now();
+                let resp = loop {
+                    let mut body = json!({
+                        "model": model,
+                        "messages": convo,
+                        "stream": true,
+                        "keep_alive": KEEP_ALIVE,
+                        "options": { "num_ctx": NUM_CTX }
+                    });
+                    if no_think {
+                        body["think"] = json!(false);
+                    }
+                    // On the last round, withhold tools so the model must answer.
+                    if use_tools && round < MAX_TOOL_ROUNDS {
+                        body["tools"] = tools::definitions();
+                    }
+                    let resp = client
+                        .post(format!("{base}/api/chat"))
+                        .json(&body)
+                        .send()
+                        .map_err(|_| "Could not reach Ollama. Is it running?".to_string())?;
+                    if resp.status().is_success() {
+                        break resp;
+                    }
                     let status = resp.status();
                     let text = resp.text().unwrap_or_default();
+                    // A model without a thinking step may reject the setting: ask again without it.
+                    if no_think && text.contains("think") {
+                        no_think = false;
+                        continue;
+                    }
                     return Err(format!("Ollama error {status}: {text}"));
-                }
+                };
 
                 let mut content = String::new();
                 let mut calls: Vec<Value> = Vec::new();
+                let mut first_text: Option<f32> = None;
+                let mut thinking_chars = 0usize;
                 for line in BufReader::new(resp).lines() {
                     let line = line.map_err(|e| e.to_string())?;
                     if line.trim().is_empty() {
@@ -128,8 +159,10 @@ pub fn stream_chat(
                         return Err(err);
                     }
                     if let Some(msg) = parsed.message {
+                        thinking_chars += msg.thinking.as_deref().map(|t| t.chars().count()).unwrap_or(0);
                         if let Some(text) = msg.content {
                             if !text.is_empty() {
+                                first_text.get_or_insert(asked.elapsed().as_secs_f32());
                                 content.push_str(&text);
                                 send(Event::Chunk(text));
                             }
@@ -139,6 +172,19 @@ pub fn stream_chat(
                         }
                     }
                     if parsed.done.unwrap_or(false) {
+                        let secs = |ns: Option<u64>| ns.unwrap_or(0) as f64 / 1e9;
+                        crate::tts::log(&format!(
+                            "AI round {round}: first words after {:.1}s, done in {:.1}s (model {model}) | load {:.1}s, read {} tokens in {:.1}s, wrote {} tokens in {:.1}s, hidden thinking {} chars{}",
+                            first_text.unwrap_or(-1.0),
+                            asked.elapsed().as_secs_f32(),
+                            secs(parsed.load_duration),
+                            parsed.prompt_eval_count.unwrap_or(0),
+                            secs(parsed.prompt_eval_duration),
+                            parsed.eval_count.unwrap_or(0),
+                            secs(parsed.eval_duration),
+                            thinking_chars,
+                            if no_think { ", quick mode" } else { "" },
+                        ));
                         break;
                     }
                 }
@@ -217,17 +263,31 @@ pub fn complete(base: &str, model: &str, system: &str, user: &str, json_mode: bo
             { "role": "system", "content": system },
             { "role": "user", "content": user }
         ],
-        "options": { "num_ctx": 4096, "temperature": 0.1 }
+        "keep_alive": KEEP_ALIVE,
+        "think": false,
+        "options": { "num_ctx": NUM_CTX, "temperature": 0.1 }
     });
     if json_mode {
         body["format"] = json!("json");
     }
-    let resp = client
+    let mut v: Value = client
         .post(format!("{base}/api/chat"))
         .json(&body)
         .send()
-        .map_err(|_| "Could not reach Ollama".to_string())?;
-    let v: Value = resp.json().map_err(|e| e.to_string())?;
+        .map_err(|_| "Could not reach Ollama".to_string())?
+        .json()
+        .map_err(|e| e.to_string())?;
+    // A model without a thinking step may reject "think": ask again without it.
+    if v["error"].as_str().map(|e| e.contains("think")).unwrap_or(false) {
+        body.as_object_mut().map(|o| o.remove("think"));
+        v = client
+            .post(format!("{base}/api/chat"))
+            .json(&body)
+            .send()
+            .map_err(|_| "Could not reach Ollama".to_string())?
+            .json()
+            .map_err(|e| e.to_string())?;
+    }
     if let Some(e) = v["error"].as_str() {
         return Err(e.to_string());
     }
@@ -250,4 +310,17 @@ pub fn pull(base: &str, model: &str) -> Result<(), String> {
         return Err(e.to_string());
     }
     Ok(())
+}
+
+/// Loads the model onto the GPU in the background so the first question doesn't wait for it.
+pub fn warm_up(base: &str, model: &str) {
+    let (base, model) = (base.to_string(), model.to_string());
+    std::thread::spawn(move || {
+        if let Ok(client) = reqwest::blocking::Client::builder().timeout(Duration::from_secs(300)).build() {
+            let _ = client
+                .post(format!("{base}/api/generate"))
+                .json(&json!({ "model": model, "keep_alive": KEEP_ALIVE, "options": { "num_ctx": NUM_CTX } }))
+                .send();
+        }
+    });
 }

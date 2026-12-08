@@ -6,17 +6,22 @@ mod autostart;
 mod briefing;
 mod db;
 mod google;
+mod gpu;
 mod ollama;
 mod panel;
 mod recall;
 mod tools;
+mod tts;
+mod voice;
 mod web;
 
 use db::{Conversation, Db, Fact, Message};
 use eframe::egui::{self, Align, Color32, CornerRadius, Layout, Margin, RichText, Stroke};
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 use ollama::{ChatMsg, Event};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const OLLAMA_URL: &str = "http://localhost:11434";
@@ -243,6 +248,31 @@ struct App {
     suggest_on: bool,
     suggest_rx: Option<Receiver<Option<String>>>,
     suggested: Option<String>,
+    // voice input (push-to-talk + Whisper)
+    listener: Option<voice::Listener>,
+    wake_on: bool,
+    pending_voice: Option<String>,
+    mic_device: String,
+    mic_list: Vec<String>,
+    speech_model: String,
+    speech_dl: Option<(Arc<AtomicU64>, u64, Receiver<Result<(), String>>)>,
+    speech_dl_error: Option<String>,
+    // spoken replies (Piper)
+    speak_mode: String,
+    tts_voice: String,
+    tts_speed: f32,
+    utter: Option<tts::Utterance>,
+    spoken_upto: usize,
+    next_from_voice: bool,
+    tts_dl: Option<(Arc<AtomicU64>, u64, Receiver<Result<(), String>>)>,
+    tts_dl_error: Option<String>,
+    speaker_device: String,
+    speaker_list: Vec<String>,
+    think_typed: bool,
+    // video card memory meter
+    gpu: gpu::GpuInfo,
+    gpu_rx: Option<Receiver<gpu::GpuInfo>>,
+    gpu_at: Option<Instant>,
 }
 
 impl App {
@@ -308,7 +338,41 @@ impl App {
             suggest_on: true,
             suggest_rx: None,
             suggested: None,
+            listener: None,
+            wake_on: true,
+            pending_voice: None,
+            mic_device: String::new(),
+            mic_list: Vec::new(),
+            speech_model: voice::DEFAULT_MODEL.to_string(),
+            speech_dl: None,
+            speech_dl_error: None,
+            speak_mode: "voice".into(),
+            tts_voice: tts::DEFAULT_VOICE.into(),
+            tts_speed: 1.0,
+            utter: None,
+            spoken_upto: 0,
+            next_from_voice: false,
+            tts_dl: None,
+            tts_dl_error: None,
+            speaker_device: String::new(),
+            speaker_list: Vec::new(),
+            think_typed: false,
+            gpu: gpu::GpuInfo::default(),
+            gpu_rx: None,
+            gpu_at: None,
         };
+        app.think_typed = app.db.get_setting("think_typed").as_deref() == Some("1");
+        ollama::warm_up(OLLAMA_URL, &app.model);
+        app.speaker_device = app.db.get_setting("speaker_device").unwrap_or_default();
+        tts::set_output_device(&app.speaker_device);
+        tts::log_devices();
+        app.speak_mode = app.db.get_setting("speak_mode").unwrap_or_else(|| "voice".into());
+        app.tts_voice = tts::known_voice(&app.db.get_setting("tts_voice").unwrap_or_default());
+        std::thread::spawn(tts::remove_unlisted_voices);
+        app.tts_speed = app.db.get_setting("tts_speed").and_then(|v| v.parse().ok()).unwrap_or(1.0);
+        app.wake_on = app.db.get_setting("wake_on").as_deref() != Some("0");
+        app.mic_device = app.db.get_setting("mic_device").unwrap_or_default();
+        app.speech_model = app.db.get_setting("speech_model").unwrap_or_else(|| voice::DEFAULT_MODEL.to_string());
         app.briefing_on = app.db.get_setting("briefing_on").as_deref() != Some("0");
         app.news_topics = app.db.get_setting("news_topics").unwrap_or_default();
         app.suggest_on = app.db.get_setting("suggest_memories").as_deref() != Some("0");
@@ -330,6 +394,7 @@ impl App {
         app.refresh_models();
         app.sync_usage_in_background(&cc.egui_ctx);
         app.refresh_live(&cc.egui_ctx);
+        app.restart_listener(&cc.egui_ctx);
         Ok(app)
     }
 
@@ -467,7 +532,7 @@ impl App {
         self.partial_tools.clear();
         self.status = "Writing your briefing…".into();
         // Data is already gathered, so no tools are needed for this reply.
-        ollama::stream_chat(OLLAMA_URL.into(), self.model.clone(), payload, false, tx, ctx.clone());
+        ollama::stream_chat(OLLAMA_URL.into(), self.model.clone(), payload, false, false, tx, ctx.clone());
     }
 
     // ------------------------------------------------------------ suggested memories
@@ -572,11 +637,13 @@ impl App {
     }
 
     fn send(&mut self, ctx: &egui::Context) {
+        let from_voice = std::mem::take(&mut self.next_from_voice);
         let text = self.input.trim().to_string();
         if text.is_empty() || self.is_busy() {
             return;
         }
         self.input.clear();
+        self.stop_speaking();
 
         if text.to_lowercase().starts_with("/remember") {
             let fact = text["/remember".len()..].trim().trim_start_matches(':').trim();
@@ -623,7 +690,213 @@ impl App {
         self.partial_tools.clear();
         self.status = "Thinking…".into();
         self.scroll_to_bottom = true;
-        ollama::stream_chat(OLLAMA_URL.into(), self.model.clone(), payload, self.use_tools, tx, ctx.clone());
+        // Voice questions always get a quick answer; typed ones follow the Settings choice.
+        let quick = from_voice || !self.think_typed;
+        ollama::stream_chat(OLLAMA_URL.into(), self.model.clone(), payload, self.use_tools, quick, tx, ctx.clone());
+
+        // Speak the answer as it arrives?
+        let speak = match self.speak_mode.as_str() {
+            "always" => true,
+            "voice" => from_voice,
+            _ => false,
+        };
+        self.spoken_upto = 0;
+        if speak && tts::installed(&self.tts_voice) {
+            match tts::Utterance::start(&self.tts_voice, self.tts_speed) {
+                Ok(u) => self.utter = Some(u),
+                Err(e) => self.status = e,
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ spoken replies
+
+    fn stop_speaking(&mut self) {
+        if let Some(mut u) = self.utter.take() {
+            u.stop();
+        }
+    }
+
+    /// Sends the finished sentences of the reply so far to the voice (all of it when `last`).
+    fn feed_speech(&mut self, last: bool) {
+        let Some(u) = self.utter.as_mut() else { return };
+        if self.spoken_upto > self.partial.len() || !self.partial.is_char_boundary(self.spoken_upto) {
+            self.spoken_upto = 0;
+        }
+        let rest = &self.partial[self.spoken_upto..];
+        let n = if last { rest.len() } else { tts::complete_sentences(rest) };
+        if n > 0 {
+            let piece = rest[..n].to_string();
+            self.spoken_upto += n;
+            if !u.say(&piece) {
+                self.utter = None;
+                return;
+            }
+        }
+        if last {
+            u.finish();
+        }
+    }
+
+    fn start_tts_download(&mut self, ctx: &egui::Context) {
+        if self.tts_dl.is_some() {
+            return;
+        }
+        let voice = self.tts_voice.clone();
+        let total = tts::download_size(&voice) * 1_000_000;
+        let done = Arc::new(AtomicU64::new(0));
+        let done2 = done.clone();
+        let (tx, rx) = channel();
+        let ctx2 = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(tts::download(&voice, done2));
+            ctx2.request_repaint();
+        });
+        self.tts_dl_error = None;
+        self.tts_dl = Some((done, total.max(1), rx));
+    }
+
+    fn test_voice(&mut self) {
+        self.stop_speaking();
+        match tts::Utterance::start(&self.tts_voice, self.tts_speed) {
+            Ok(mut u) => {
+                u.say(&format!("Hello, I'm {}. How can I help you today?", self.assistant_name));
+                u.finish();
+                self.utter = Some(u);
+            }
+            Err(e) => self.tts_dl_error = Some(e),
+        }
+    }
+
+    // ------------------------------------------------------------ voice input
+
+    /// (Re)starts the always-on "Hey Jarvis" listener with the current settings.
+    fn restart_listener(&mut self, ctx: &egui::Context) {
+        self.listener = None; // dropping the old one closes its microphone
+        if !self.wake_on || !voice::model_installed(&self.speech_model) {
+            return;
+        }
+        let ctx2 = ctx.clone();
+        self.listener = Some(voice::Listener::start(
+            self.mic_device.clone(),
+            self.speech_model.clone(),
+            voice::wake_names(&self.assistant_name),
+            move || ctx2.request_repaint(),
+        ));
+    }
+
+    fn poll_voice(&mut self, ctx: &egui::Context) {
+        let mut heard = Vec::new();
+        if let Some(l) = &self.listener {
+            while let Ok(h) = l.rx.try_recv() {
+                heard.push(h);
+            }
+        }
+        for h in heard {
+            match h {
+                voice::Heard::Awake => {
+                    self.stop_speaking();
+                    self.status = "Listening — go ahead".into();
+                }
+                voice::Heard::Asleep => self.status = format!("Say \"Hey {}\" when you need me", self.assistant_name),
+                voice::Heard::Command(text) => {
+                    self.stop_speaking();
+                    if tts::is_stop_command(&text) {
+                        self.status = "Okay".into();
+                    } else {
+                        self.pending_voice = Some(text);
+                    }
+                }
+                voice::Heard::Error(e) => self.status = e,
+            }
+        }
+        // Send what was said, keeping anything already typed in the box.
+        if let Some(text) = self.pending_voice.take() {
+            if self.is_busy() {
+                self.status = "Got it — I'll ask as soon as this answer finishes".into();
+                self.pending_voice = Some(text);
+            } else {
+                let draft = std::mem::replace(&mut self.input, text);
+                self.next_from_voice = true;
+                self.send(ctx);
+                if self.input.is_empty() {
+                    self.input = draft;
+                }
+            }
+        }
+        if self.utter.as_ref().map(|u| u.is_done()).unwrap_or(false) {
+            self.utter = None;
+        }
+        if self.utter.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(200));
+        }
+        if let Some((_, _, rx)) = &self.tts_dl {
+            ctx.request_repaint_after(Duration::from_millis(250));
+            if let Ok(result) = rx.try_recv() {
+                self.tts_dl = None;
+                match result {
+                    Ok(()) => {
+                        self.tts_dl_error = None;
+                        self.test_voice();
+                    }
+                    Err(e) => self.tts_dl_error = Some(e),
+                }
+            }
+        }
+        if let Some((_, _, rx)) = &self.speech_dl {
+            ctx.request_repaint_after(Duration::from_millis(250));
+            if let Ok(result) = rx.try_recv() {
+                self.speech_dl = None;
+                match result {
+                    Ok(()) => {
+                        self.speech_dl_error = None;
+                        self.status = format!("Voice ready — say \"Hey {}\"", self.assistant_name);
+                        self.restart_listener(ctx);
+                    }
+                    Err(e) => self.speech_dl_error = Some(e),
+                }
+            }
+        }
+    }
+
+    /// Refreshes the video card meter every few seconds (in the background).
+    fn poll_gpu(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = &self.gpu_rx {
+            if let Ok(info) = rx.try_recv() {
+                self.gpu = info;
+                self.gpu_rx = None;
+            }
+        }
+        let due = self.gpu_at.map(|t| t.elapsed() >= Duration::from_secs(3)).unwrap_or(true);
+        if due && self.gpu_rx.is_none() {
+            self.gpu_at = Some(Instant::now());
+            let (tx, rx) = channel();
+            self.gpu_rx = Some(rx);
+            let ctx2 = ctx.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(gpu::read(OLLAMA_URL));
+                ctx2.request_repaint();
+            });
+        }
+        ctx.request_repaint_after(Duration::from_secs(3));
+    }
+
+    fn start_speech_download(&mut self, ctx: &egui::Context) {
+        if self.speech_dl.is_some() {
+            return;
+        }
+        let id = self.speech_model.clone();
+        let total = voice::model_info(&id).mb * 1_000_000;
+        let done = Arc::new(AtomicU64::new(0));
+        let done2 = done.clone();
+        let (tx, rx) = channel();
+        let ctx2 = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(voice::download_model(&id, done2));
+            ctx2.request_repaint();
+        });
+        self.speech_dl_error = None;
+        self.speech_dl = Some((done, total, rx));
     }
 
     fn poll_background(&mut self, ctx: &egui::Context) {
@@ -633,11 +906,18 @@ impl App {
         };
         for ev in events {
             match ev {
-                Event::Chunk(t) => self.partial.push_str(&t),
-                Event::Clear => self.partial.clear(),
+                Event::Chunk(t) => {
+                    self.partial.push_str(&t);
+                    self.feed_speech(false);
+                }
+                Event::Clear => {
+                    self.partial.clear();
+                    self.spoken_upto = 0;
+                }
                 Event::Status(s) => self.status = s,
                 Event::Tool(name) => self.partial_tools.push(name),
                 Event::Done => {
+                    self.feed_speech(true);
                     let last_user = self
                         .messages
                         .iter()
@@ -662,6 +942,7 @@ impl App {
                     }
                 }
                 Event::Error(e) => {
+                    self.stop_speaking();
                     self.partial.clear();
                     self.partial_tools.clear();
                     self.rx = None;
@@ -830,6 +1111,59 @@ impl App {
                     } else {
                         dot(ui, MUTED);
                         ui.label(small("Google: off".into(), MUTED));
+                    }
+
+                    // Video card memory
+                    if self.gpu.total_mb > 0 {
+                        sep(ui);
+                        let frac = self.gpu.fraction();
+                        let spilled = self.gpu.models.iter().any(|(_, vram, size)| vram < size);
+                        let color = if frac > 0.97 || spilled {
+                            RED
+                        } else if frac > 0.90 {
+                            AMBER
+                        } else {
+                            GREEN
+                        };
+                        ui.label(small("GPU".into(), MUTED));
+                        let (rect, resp) = ui.allocate_exact_size(egui::vec2(90.0, 8.0), egui::Sense::hover());
+                        ui.painter().rect_filled(rect, CornerRadius::same(4), BORDER_STRONG);
+                        let mut fill = rect;
+                        fill.set_width(rect.width() * frac);
+                        ui.painter().rect_filled(fill, CornerRadius::same(4), color);
+                        let label = ui.label(small(
+                            format!("{} / {}", gpu::gb(self.gpu.used_mb), gpu::gb(self.gpu.total_mb)),
+                            if spilled { RED } else { SOFT },
+                        ));
+                        let info = self.gpu.clone();
+                        let tip = move |ui: &mut egui::Ui| {
+                            ui.label(RichText::new(&info.name).strong());
+                            ui.label(format!(
+                                "Memory: {} of {} used ({:.0}%), busy {}%",
+                                gpu::gb(info.used_mb),
+                                gpu::gb(info.total_mb),
+                                info.fraction() * 100.0,
+                                info.busy
+                            ));
+                            if info.models.is_empty() {
+                                ui.label(RichText::new("No AI model loaded right now").color(MUTED));
+                            }
+                            for (name, vram, size) in &info.models {
+                                if vram < size {
+                                    ui.colored_label(
+                                        RED,
+                                        format!("{name}: {} on the card, {} on the processor (slower answers)", gpu::gb(*vram), gpu::gb(size - vram)),
+                                    );
+                                } else {
+                                    ui.label(format!("{name}: {} on the card", gpu::gb(*vram)));
+                                }
+                            }
+                            ui.label(RichText::new("The rest is Windows, your screen and other apps.").size(11.0).color(MUTED));
+                        };
+                        resp.union(label).on_hover_ui(tip);
+                    } else if let Some(e) = &self.gpu.error {
+                        sep(ui);
+                        ui.label(small(e.clone(), MUTED));
                     }
 
                     // Right side only when there's room, so nothing overlaps.
@@ -1221,29 +1555,6 @@ impl App {
                         });
                     }
 
-                    if web::search_enabled() {
-                        let u = self.usage.clone();
-                        pinned_card(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                caption(ui, "Web searches this month");
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    ui.label(RichText::new(format!("{} / {}", fmt_num(u.used), fmt_num(u.limit))).size(12.0).color(SOFT));
-                                });
-                            });
-                            let color = if u.percent() >= 90 { RED } else if u.percent() >= 75 { AMBER } else { ACCENT };
-                            ui.add(
-                                egui::ProgressBar::new((u.percent().min(100) as f32) / 100.0)
-                                    .fill(color)
-                                    .desired_height(8.0)
-                                    .corner_radius(CornerRadius::same(4)),
-                            );
-                            ui.label(
-                                RichText::new(format!("{} left · {} today · resets on the 1st", fmt_num(u.remaining()), u.today))
-                                    .size(12.0)
-                                    .color(MUTED),
-                            );
-                        });
-                    }
                 }
                 let measured = ui.cursor().top() - y0;
                 if (measured - self.pinned_h).abs() > 1.0 {
@@ -1284,7 +1595,7 @@ impl App {
                         if web::search_enabled() {
                             let left = self.usage.remaining();
                             let dot = if self.usage.percent() >= 90 { RED } else if self.usage.percent() >= 75 { AMBER } else { GREEN };
-                            chip(ui, &format!("Web searches: {left} left"), Some(dot));
+                            chip(ui, &format!("Web searches: {} left", fmt_num(left)), Some(dot));
                         }
                         let before = self.model.clone();
                         let ok = self.models.contains(&self.model);
@@ -1381,6 +1692,27 @@ impl App {
                                         self.use_tools = !self.use_tools;
                                         self.set("use_tools", if self.use_tools { "1" } else { "0" });
                                     }
+                                    let state = self.listener.as_ref().map(|l| l.state()).unwrap_or(voice::ListenState::Off);
+                                    let (dot, label) = match state {
+                                        voice::ListenState::Off if self.wake_on => (AMBER, "Voice: set up".to_string()),
+                                        voice::ListenState::Off => (MUTED, "Voice off".to_string()),
+                                        voice::ListenState::Waiting => (GREEN, format!("Say \"Hey {}\"", self.assistant_name)),
+                                        voice::ListenState::Hearing => (GREEN, "Hearing you…".to_string()),
+                                        voice::ListenState::Transcribing => (ACCENT, "Understanding…".to_string()),
+                                        voice::ListenState::Awake => (ACCENT, "Listening — go ahead".to_string()),
+                                    };
+                                    let chip = ui
+                                        .selectable_label(state != voice::ListenState::Off, RichText::new(format!("● {label}")).color(if state == voice::ListenState::Off { SOFT } else { dot }))
+                                        .on_hover_text("Hands-free voice. Click to turn listening on or off.");
+                                    if chip.clicked() {
+                                        if !voice::model_installed(&self.speech_model) {
+                                            self.show_settings = true;
+                                        } else {
+                                            self.wake_on = state == voice::ListenState::Off;
+                                            self.set("wake_on", if self.wake_on { "1" } else { "0" });
+                                            self.restart_listener(ctx);
+                                        }
+                                    }
                                     ui.label(RichText::new(&self.status).size(12.0).color(MUTED));
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         let busy = self.is_busy();
@@ -1389,6 +1721,15 @@ impl App {
                                             .min_size(egui::vec2(84.0, 36.0))
                                             .corner_radius(CornerRadius::same(10));
                                         clicked = ui.add_enabled(!busy, send).clicked();
+                                        if self.utter.is_some() {
+                                            let stop = egui::Button::new(RichText::new("■  Stop talking").color(Color32::WHITE))
+                                                .fill(RED.gamma_multiply(0.8))
+                                                .min_size(egui::vec2(0.0, 36.0))
+                                                .corner_radius(CornerRadius::same(10));
+                                            if ui.add(stop).on_hover_text("Or press Esc, or say \"Hey Jarvis, stop\"").clicked() {
+                                                self.stop_speaking();
+                                            }
+                                        }
                                     });
                                 });
                             });
@@ -1594,6 +1935,7 @@ impl App {
                     ui.label("Assistant name");
                     if ui.text_edit_singleline(&mut self.assistant_name).lost_focus() {
                         self.set("assistant_name", &self.assistant_name);
+                        self.restart_listener(ctx); // the wake word follows the name
                     }
                     ui.end_row();
                 });
@@ -1614,6 +1956,16 @@ impl App {
                     }
                     ui.end_row();
                 });
+
+                ui.add_space(8.0);
+                caption(ui, "Answers");
+                if ui
+                    .checkbox(&mut self.think_typed, "Let the model think before typed answers")
+                    .on_hover_text("Slower (often 10+ seconds before the answer starts) but sometimes better on hard questions. Voice questions always get a quick answer.")
+                    .changed()
+                {
+                    self.set("think_typed", if self.think_typed { "1" } else { "0" });
+                }
 
                 ui.add_space(8.0);
                 caption(ui, "Morning briefing");
@@ -1795,6 +2147,162 @@ impl App {
                     });
                 }
 
+                ui.add_space(8.0);
+                caption(ui, "Voice");
+                ui.label(RichText::new(format!("Say \"Hey {0}\" and your request (\"Hey {0}, what's on my calendar?\"), or just \"Hey {0}\", wait for the beep, then ask. Speech is turned into text on this PC; nothing is recorded or sent anywhere.", self.assistant_name)).size(12.0).color(MUTED));
+                let mut voice_changed = false;
+                if ui.checkbox(&mut self.wake_on, format!("Listen for \"Hey {}\"", self.assistant_name)).changed() {
+                    self.set("wake_on", if self.wake_on { "1" } else { "0" });
+                    voice_changed = true;
+                }
+                if self.mic_list.is_empty() {
+                    self.mic_list = voice::input_devices();
+                }
+                ui.horizontal(|ui| {
+                    ui.label("Microphone");
+                    let shown = if self.mic_device.is_empty() { "Windows default".to_string() } else { self.mic_device.clone() };
+                    let mut picked: Option<String> = None;
+                    egui::ComboBox::from_id_salt("mic_device").selected_text(shown).width(280.0).show_ui(ui, |ui| {
+                        if ui.selectable_label(self.mic_device.is_empty(), "Windows default").clicked() {
+                            picked = Some(String::new());
+                        }
+                        for name in &self.mic_list {
+                            if ui.selectable_label(&self.mic_device == name, name).clicked() {
+                                picked = Some(name.clone());
+                            }
+                        }
+                    });
+                    if let Some(p) = picked {
+                        self.mic_device = p;
+                        self.set("mic_device", &self.mic_device);
+                        voice_changed = true;
+                    }
+                    if ui.small_button("↻").on_hover_text("Look for microphones again (e.g. after plugging in a headset)").clicked() {
+                        self.mic_list = voice::input_devices();
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Speech model");
+                    let current = voice::model_info(&self.speech_model).label;
+                    let mut picked: Option<&'static str> = None;
+                    ui.add_enabled_ui(self.speech_dl.is_none(), |ui| {
+                        egui::ComboBox::from_id_salt("speech_model").selected_text(current).width(280.0).show_ui(ui, |ui| {
+                            for m in voice::MODELS {
+                                if ui.selectable_label(self.speech_model == m.id, format!("{}  ({} MB)", m.label, m.mb)).clicked() {
+                                    picked = Some(m.id);
+                                }
+                            }
+                        });
+                    });
+                    if let Some(id) = picked {
+                        self.speech_model = id.to_string();
+                        self.set("speech_model", id);
+                        voice_changed = true;
+                    }
+                });
+                if let Some((done, total, _)) = &self.speech_dl {
+                    let got = done.load(Ordering::Relaxed);
+                    ui.add(egui::ProgressBar::new((got as f32 / *total as f32).min(1.0)).text(format!("Downloading… {} of {} MB", got / 1_000_000, total / 1_000_000)));
+                } else if voice::model_installed(&self.speech_model) {
+                    ui.colored_label(GREEN, "Ready");
+                } else {
+                    let mb = voice::model_info(&self.speech_model).mb;
+                    if ui.button(format!("Download speech model ({mb} MB, one time)")).clicked() {
+                        self.start_speech_download(ctx);
+                    }
+                }
+                if let Some(e) = &self.speech_dl_error {
+                    ui.label(RichText::new(e).size(12.0).color(RED));
+                }
+                if voice_changed {
+                    self.restart_listener(ctx);
+                }
+
+                ui.add_space(6.0);
+                ui.label(RichText::new("Spoken replies").strong());
+                ui.horizontal(|ui| {
+                    ui.label("Read replies aloud");
+                    let modes = [("voice", "When I ask by voice"), ("always", "Always"), ("off", "Off")];
+                    let current = modes.iter().find(|m| m.0 == self.speak_mode).map(|m| m.1).unwrap_or(modes[0].1);
+                    let mut picked: Option<&str> = None;
+                    egui::ComboBox::from_id_salt("speak_mode").selected_text(current).show_ui(ui, |ui| {
+                        for (id, label) in modes {
+                            if ui.selectable_label(self.speak_mode == id, label).clicked() {
+                                picked = Some(id);
+                            }
+                        }
+                    });
+                    if let Some(id) = picked {
+                        self.speak_mode = id.to_string();
+                        self.set("speak_mode", id);
+                    }
+                });
+                if self.speaker_list.is_empty() {
+                    self.speaker_list = tts::output_devices();
+                }
+                ui.horizontal(|ui| {
+                    ui.label("Speaker / headphones");
+                    let shown = if self.speaker_device.is_empty() { "Windows default".to_string() } else { self.speaker_device.clone() };
+                    let mut picked: Option<String> = None;
+                    egui::ComboBox::from_id_salt("speaker_device").selected_text(shown).width(260.0).show_ui(ui, |ui| {
+                        if ui.selectable_label(self.speaker_device.is_empty(), "Windows default").clicked() {
+                            picked = Some(String::new());
+                        }
+                        for name in &self.speaker_list {
+                            if ui.selectable_label(&self.speaker_device == name, name).clicked() {
+                                picked = Some(name.clone());
+                            }
+                        }
+                    });
+                    if let Some(p) = picked {
+                        self.speaker_device = p;
+                        self.set("speaker_device", &self.speaker_device);
+                        tts::set_output_device(&self.speaker_device);
+                    }
+                    if ui.small_button("↻").on_hover_text("Look for speakers/headphones again").clicked() {
+                        self.speaker_list = tts::output_devices();
+                        tts::log_devices();
+                    }
+                });
+                ui.label(RichText::new("Bluetooth headset? Pick the one named \"Headset\" or \"Hands-Free\"; the stereo \"Headphones\" one goes silent while the mic is in use.").size(12.0).color(MUTED));
+                ui.horizontal(|ui| {
+                    ui.label("Voice");
+                    let mut picked: Option<&'static str> = None;
+                    ui.add_enabled_ui(self.tts_dl.is_none(), |ui| {
+                        egui::ComboBox::from_id_salt("tts_voice").selected_text(tts::voice_info(&self.tts_voice).label).width(220.0).show_ui(ui, |ui| {
+                            for v in tts::VOICES {
+                                if ui.selectable_label(self.tts_voice == v.id, v.label).clicked() {
+                                    picked = Some(v.id);
+                                }
+                            }
+                        });
+                    });
+                    if let Some(id) = picked {
+                        self.tts_voice = id.to_string();
+                        self.set("tts_voice", id);
+                    }
+                    ui.label("Speed");
+                    if ui.add(egui::Slider::new(&mut self.tts_speed, 0.8..=1.5).step_by(0.05)).changed() {
+                        self.set("tts_speed", &format!("{:.2}", self.tts_speed));
+                    }
+                });
+                if let Some((done, total, _)) = &self.tts_dl {
+                    let got = done.load(Ordering::Relaxed);
+                    ui.add(egui::ProgressBar::new((got as f32 / *total as f32).min(1.0)).text(format!("Downloading voice… {} of {} MB", got / 1_000_000, total / 1_000_000)));
+                } else if tts::installed(&self.tts_voice) {
+                    ui.horizontal(|ui| {
+                        ui.colored_label(GREEN, "Ready");
+                        if ui.button("Test voice").clicked() {
+                            self.test_voice();
+                        }
+                    });
+                } else if ui.button(format!("Download voice ({} MB, one time)", tts::download_size(&self.tts_voice))).clicked() {
+                    self.start_tts_download(ctx);
+                }
+                if let Some(e) = &self.tts_dl_error {
+                    ui.label(RichText::new(e).size(12.0).color(RED));
+                }
+
                 ui.separator();
                 ui.label(RichText::new(format!("Database: {}", db::db_path().display())).size(12.0).color(MUTED));
                 ui.label(RichText::new("© 2026 V-tech Software LLC. All rights reserved.").size(12.0).color(MUTED));
@@ -1892,6 +2400,11 @@ fn assistant_message(
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_background(ctx);
+        self.poll_voice(ctx);
+        self.poll_gpu(ctx);
+        if self.utter.is_some() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.stop_speaking();
+        }
         // A "Research…" starter fills the box instead of sending.
         if let Some(p) = ctx.data_mut(|d| d.remove_temp::<String>(egui::Id::new("prefill"))) {
             self.input = p;
