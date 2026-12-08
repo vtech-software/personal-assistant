@@ -220,6 +220,11 @@ struct App {
     usage_alert: Option<u64>,
     live: panel::LiveData,
     live_rx: Option<Receiver<panel::LiveData>>,
+    /// Calendar window shown in the live panel: None = next 2 weeks from now.
+    cal_start: Option<chrono::NaiveDate>,
+    /// Date shown in the calendar's date picker.
+    cal_pick: chrono::NaiveDate,
+    cal_rx: Option<Receiver<Option<Result<Vec<serde_json::Value>, String>>>>,
     live_at: Option<Instant>,
     md_cache: CommonMarkCache,
     scroll_to_bottom: bool,
@@ -313,6 +318,9 @@ impl App {
             usage_alert: None,
             live: panel::LiveData::default(),
             live_rx: None,
+            cal_start: None,
+            cal_pick: chrono::Local::now().date_naive(),
+            cal_rx: None,
             live_at: None,
             md_cache: CommonMarkCache::default(),
             scroll_to_bottom: false,
@@ -437,6 +445,7 @@ impl App {
             home: self.home.clone(),
             stocks: panel::split_list(&self.watch_stocks),
             crypto: panel::split_list(&self.watch_crypto),
+            cal_start: self.cal_start,
         };
         let (tx, rx) = channel();
         self.live_rx = Some(rx);
@@ -444,6 +453,22 @@ impl App {
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let _ = tx.send(panel::fetch(req));
+            ctx.request_repaint();
+        });
+    }
+
+    /// Shows a different 2-week calendar window (None = back to the next 2 weeks).
+    fn set_calendar_window(&mut self, ctx: &egui::Context, start: Option<chrono::NaiveDate>) {
+        let today = chrono::Local::now().date_naive();
+        self.cal_start = start.filter(|d| *d != today);
+        self.cal_pick = self.cal_start.unwrap_or(today);
+        self.live.events = None;
+        let (tx, rx) = channel();
+        self.cal_rx = Some(rx);
+        let ctx = ctx.clone();
+        let window = self.cal_start;
+        std::thread::spawn(move || {
+            let _ = tx.send(panel::fetch_events(window));
             ctx.request_repaint();
         });
     }
@@ -967,6 +992,12 @@ impl App {
                 self.live_rx = None;
             }
         }
+        if let Some(rx) = &self.cal_rx {
+            if let Ok(events) = rx.try_recv() {
+                self.live.events = events;
+                self.cal_rx = None;
+            }
+        }
         if let Some(rx) = &self.google_rx {
             if let Ok(res) = rx.try_recv() {
                 self.status = match res {
@@ -1358,6 +1389,8 @@ impl App {
         }
         let mut refresh = false;
         let mut open_settings = false;
+        // Set by the calendar controls: Some(None) = back to next 2 weeks, Some(Some(d)) = window starting d.
+        let mut cal_jump: Option<Option<chrono::NaiveDate>> = None;
         egui::SidePanel::right("live")
             .resizable(true)
             .default_width(310.0)
@@ -1442,14 +1475,54 @@ impl App {
                             }
                         });
 
-                        // Calendar: next 2 weeks, grouped by day, filling the remaining height.
-                        let fill_h = (ui.available_height() - 4.0).max(90.0);
+                        // Calendar: any 2-week window (next 2 weeks by default), grouped by day,
+                        // filling the remaining height.
+                        let fill_h = (ui.available_height() - 4.0).max(130.0);
                         card().show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            caption(ui, "Coming up · next 2 weeks");
+                            caption(ui, &panel::range_label(self.cal_start));
+                            // Controls: previous / pick a date / next / back to now.
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                let today = chrono::Local::now().date_naive();
+                                let base = self.cal_start.unwrap_or(today);
+                                let step = chrono::Duration::days(panel::CAL_DAYS);
+                                if ui.small_button("‹").on_hover_text("Previous 2 weeks").clicked() {
+                                    cal_jump = Some(Some(base - step));
+                                }
+                                let before = self.cal_pick;
+                                ui.add(
+                                    egui_extras::DatePickerButton::new(&mut self.cal_pick)
+                                        .id_salt("cal_pick")
+                                        .format("%b %-d, %Y")
+                                        .calendar_week(false)
+                                        .show_icon(false),
+                                )
+                                .on_hover_text("Pick any start date (month and year too)");
+                                if self.cal_pick != before {
+                                    cal_jump = Some(Some(self.cal_pick));
+                                }
+                                if ui.small_button("›").on_hover_text("Next 2 weeks after this").clicked() {
+                                    cal_jump = Some(Some(base + step));
+                                }
+                                if self.cal_rx.is_some() {
+                                    ui.spinner();
+                                }
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    let browsing = self.cal_start.is_some();
+                                    if ui
+                                        .add_enabled(browsing, egui::Button::new(RichText::new("Reset").size(12.0)))
+                                        .on_hover_text("Back to the next 2 weeks from today")
+                                        .on_disabled_hover_text("Already showing the next 2 weeks")
+                                        .clicked()
+                                    {
+                                        cal_jump = Some(None);
+                                    }
+                                });
+                            });
                             egui::ScrollArea::vertical()
                                 .id_salt("cal")
-                                .max_height((fill_h - 46.0).max(40.0))
+                                .max_height((fill_h - 84.0).max(40.0))
                                 .auto_shrink([false, false])
                                 .show(ui, |ui| match &self.live.events {
                                     None if !google::is_connected() => {
@@ -1464,7 +1537,12 @@ impl App {
                                         ui.label(RichText::new(e).color(RED));
                                     }
                                     Some(Ok(list)) if list.is_empty() => {
-                                        ui.label(RichText::new("Nothing on your calendar for the next 2 weeks").color(MUTED));
+                                        let msg = if self.cal_start.is_some() {
+                                            "Nothing on your calendar for these 2 weeks"
+                                        } else {
+                                            "Nothing on your calendar for the next 2 weeks"
+                                        };
+                                        ui.label(RichText::new(msg).color(MUTED));
                                     }
                                     Some(Ok(list)) => {
                                         ui.spacing_mut().item_spacing.y = 6.0;
@@ -1566,6 +1644,9 @@ impl App {
             self.live_at = None;
             self.refresh_live(ctx);
             self.sync_usage_in_background(ctx);
+        }
+        if let Some(window) = cal_jump {
+            self.set_calendar_window(ctx, window);
         }
         if open_settings {
             self.show_settings = true;
