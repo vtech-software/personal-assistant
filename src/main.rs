@@ -810,6 +810,23 @@ impl App {
         ));
     }
 
+    /// Turns voice activation on or off. Off closes the microphone so the headset is free;
+    /// the choice is remembered across restarts.
+    fn toggle_voice(&mut self, ctx: &egui::Context) {
+        if !self.wake_on && !voice::model_installed(&self.speech_model) {
+            self.show_settings = true; // speech model still needs downloading
+            return;
+        }
+        self.wake_on = !self.wake_on;
+        self.set("wake_on", if self.wake_on { "1" } else { "0" });
+        self.restart_listener(ctx);
+        self.status = if self.wake_on {
+            format!("Voice on — say \"Hey {}\" when you need me", self.assistant_name)
+        } else {
+            "Voice off — microphone released".into()
+        };
+    }
+
     fn poll_voice(&mut self, ctx: &egui::Context) {
         let mut heard = Vec::new();
         if let Some(l) = &self.listener {
@@ -1714,6 +1731,7 @@ impl App {
                         let focused = ui.memory(|m| m.has_focus(input_id));
                         let enter = focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
                         let mut clicked = false;
+                        let mut toggle_voice = false;
                         if let Some(fact) = self.suggested.clone() {
                             let mut save = false;
                             let mut dismiss = false;
@@ -1773,26 +1791,39 @@ impl App {
                                         self.use_tools = !self.use_tools;
                                         self.set("use_tools", if self.use_tools { "1" } else { "0" });
                                     }
+                                    // Voice activation switch: OFF closes the microphone completely,
+                                    // so the headset is free for games, calls and so on.
                                     let state = self.listener.as_ref().map(|l| l.state()).unwrap_or(voice::ListenState::Off);
-                                    let (dot, label) = match state {
-                                        voice::ListenState::Off if self.wake_on => (AMBER, "Voice: set up".to_string()),
-                                        voice::ListenState::Off => (MUTED, "Voice off".to_string()),
-                                        voice::ListenState::Waiting => (GREEN, format!("Say \"Hey {}\"", self.assistant_name)),
-                                        voice::ListenState::Hearing => (GREEN, "Hearing you…".to_string()),
-                                        voice::ListenState::Transcribing => (ACCENT, "Understanding…".to_string()),
-                                        voice::ListenState::Awake => (ACCENT, "Listening — go ahead".to_string()),
-                                    };
-                                    let chip = ui
-                                        .selectable_label(state != voice::ListenState::Off, RichText::new(format!("● {label}")).color(if state == voice::ListenState::Off { SOFT } else { dot }))
-                                        .on_hover_text("Hands-free voice. Click to turn listening on or off.");
-                                    if chip.clicked() {
-                                        if !voice::model_installed(&self.speech_model) {
-                                            self.show_settings = true;
-                                        } else {
-                                            self.wake_on = state == voice::ListenState::Off;
-                                            self.set("wake_on", if self.wake_on { "1" } else { "0" });
-                                            self.restart_listener(ctx);
-                                        }
+                                    let on = self.wake_on;
+                                    let switch = egui::Button::new(
+                                        RichText::new(if on { "Voice ON" } else { "Voice OFF" }).strong().size(12.5).color(if on { Color32::WHITE } else { SOFT }),
+                                    )
+                                    .fill(if on { Color32::from_rgb(0x1F, 0x7A, 0x56) } else { HOVER })
+                                    .stroke(egui::Stroke::new(1.0_f32, if on { GREEN } else { BORDER_STRONG }))
+                                    .corner_radius(CornerRadius::same(12))
+                                    .min_size(egui::vec2(86.0, 26.0));
+                                    let switch = ui.add(switch).on_hover_text(if on {
+                                        "Voice activation is on: the microphone is listening for the wake word.\nClick to turn it off and free your headset (Ctrl+Shift+M)."
+                                    } else {
+                                        "Voice activation is off: the microphone is closed.\nClick to turn it back on (Ctrl+Shift+M)."
+                                    });
+                                    if switch.clicked() {
+                                        toggle_voice = true;
+                                    }
+                                    if toggle_voice {
+                                        self.toggle_voice(ctx);
+                                    }
+                                    if on {
+                                        let (dot, label) = match state {
+                                            voice::ListenState::Off => (AMBER, "Needs setup in Settings".to_string()),
+                                            voice::ListenState::Waiting => (GREEN, format!("Say \"Hey {}\"", self.assistant_name)),
+                                            voice::ListenState::Hearing => (GREEN, "Hearing you…".to_string()),
+                                            voice::ListenState::Transcribing => (ACCENT, "Understanding…".to_string()),
+                                            voice::ListenState::Awake => (ACCENT, "Listening — go ahead".to_string()),
+                                        };
+                                        ui.label(RichText::new(label).size(12.0).color(dot));
+                                    } else {
+                                        ui.label(RichText::new("Mic closed").size(12.0).color(MUTED));
                                     }
                                     ui.label(RichText::new(&self.status).size(12.0).color(MUTED));
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -2483,6 +2514,9 @@ impl eframe::App for App {
         self.poll_background(ctx);
         self.poll_voice(ctx);
         self.poll_gpu(ctx);
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, egui::Key::M)) {
+            self.toggle_voice(ctx);
+        }
         if self.utter.is_some() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             self.stop_speaking();
         }
