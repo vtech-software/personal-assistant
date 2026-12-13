@@ -7,6 +7,7 @@ mod briefing;
 mod db;
 mod google;
 mod gpu;
+mod market;
 mod ollama;
 mod panel;
 mod recall;
@@ -184,6 +185,7 @@ fn tool_labels(tools: &str) -> Vec<String> {
             "get_crypto_price" => "Crypto prices".into(),
             "get_calendar_events" => "Checked your calendar".into(),
             "search_contacts" => "Searched contacts".into(),
+            "get_market_rundown" => "Market rundown".into(),
             other => other.to_string(),
         })
         .collect()
@@ -234,6 +236,11 @@ struct App {
     extra_calendars: String,
     cal_names_rx: Option<Receiver<Result<Vec<String>, String>>>,
     cal_names: Option<Result<Vec<String>, String>>,
+    // market rundown (Portfolio Management + Crypto Forecaster)
+    market_on: bool,
+    market_portfolio_exe: String,
+    market_forecaster: String,
+    market_status_dir: String,
     // morning briefing
     briefing_on: bool,
     news_topics: String,
@@ -330,6 +337,10 @@ impl App {
             extra_calendars: String::new(),
             cal_names_rx: None,
             cal_names: None,
+            market_on: true,
+            market_portfolio_exe: String::new(),
+            market_forecaster: String::new(),
+            market_status_dir: String::new(),
             briefing_on: true,
             news_topics: String::new(),
             briefing_rx: None,
@@ -387,6 +398,11 @@ impl App {
         app.update_recall_state();
         app.extra_calendars = app.db.get_setting("extra_calendars").unwrap_or_else(|| "home".to_string());
         google::set_extra_calendars(&app.extra_calendars);
+        app.market_on = app.db.get_setting("market_on").as_deref() != Some("0");
+        app.market_portfolio_exe = app.db.get_setting("market_portfolio_exe").unwrap_or_else(|| market::DEFAULT_PORTFOLIO_EXE.into());
+        app.market_forecaster = app.db.get_setting("market_forecaster").unwrap_or_else(|| market::DEFAULT_FORECASTER.into());
+        app.market_status_dir = app.db.get_setting("market_status_dir").unwrap_or_else(|| market::DEFAULT_STATUS_DIR.into());
+        app.apply_market();
         // Test hook (debug builds only): show a sample "Remember this?" suggestion.
         #[cfg(debug_assertions)]
         if let Ok(f) = std::env::var("JARVIS_DEMO_SUGGEST") {
@@ -404,6 +420,15 @@ impl App {
         app.refresh_live(&cc.egui_ctx);
         app.restart_listener(&cc.egui_ctx);
         Ok(app)
+    }
+
+    fn apply_market(&self) {
+        market::configure(market::Config {
+            enabled: self.market_on,
+            portfolio_exe: self.market_portfolio_exe.clone(),
+            forecaster: self.market_forecaster.clone(),
+            status_dir: self.market_status_dir.clone(),
+        });
     }
 
     fn set(&self, key: &str, value: &str) {
@@ -519,6 +544,7 @@ impl App {
                 .map(|t| t.trim().to_string())
                 .filter(|t| !t.is_empty())
                 .collect(),
+            market: self.use_tools && self.market_on,
         };
         let (tx, rx) = channel();
         self.briefing_rx = Some(rx);
@@ -640,6 +666,14 @@ impl App {
         } else {
             ""
         };
+        let market = if self.use_tools && market::enabled() {
+            " For the user's own investments, call get_market_rundown: it reads their Portfolio Management \
+             app and their V-tech Crypto Forecaster. Use it for \"give me the rundown\", \"how is my portfolio \
+             doing\" or \"what does my forecaster say\", and follow its how_to_report. The forecaster predicts \
+             how big moves will be, not which way, unless it gives a direction call."
+        } else {
+            ""
+        };
         let tools = if self.use_tools {
             "You have live tools: get_weather, get_stock_quote and get_crypto_price. \
              Always call the matching tool for questions about current weather or prices; never guess \
@@ -654,7 +688,7 @@ impl App {
              Format replies in Markdown: short paragraphs, **bold** for key facts, bullet or numbered \
              lists for options, tables for comparisons, and links as [title](url).\n\n\
              Long-term memory — things the user asked you to remember:\n{facts}\n\n\
-             {tools}{web}{google}\n\n\
+             {tools}{web}{google}{market}\n\n\
              If the user wants you to remember something permanently, tell them to start a message \
              with /remember followed by the fact.",
             name = self.assistant_name,
@@ -2095,6 +2129,36 @@ impl App {
                     }
                 });
                 ui.label(RichText::new("Includes weather, today's and tomorrow's events, and your watchlist. Use the Briefing button any time.").size(12.0).color(MUTED));
+
+                ui.add_space(8.0);
+                caption(ui, "Market rundown (Portfolio Management + Crypto Forecaster)");
+                if ui
+                    .checkbox(&mut self.market_on, "Let Jarvis update and summarize my two apps")
+                    .on_hover_text("Ask \"Hey Jarvis, give me the rundown\". Jarvis runs both apps' update-only mode (no windows), then reads their status files.")
+                    .changed()
+                {
+                    self.set("market_on", if self.market_on { "1" } else { "0" });
+                    self.apply_market();
+                }
+                let mut market_changed = false;
+                for (label, key, hint, value) in [
+                    ("Portfolio Management .exe", "market_portfolio_exe", market::DEFAULT_PORTFOLIO_EXE, &mut self.market_portfolio_exe),
+                    ("Forecaster run_auto.py", "market_forecaster", market::DEFAULT_FORECASTER, &mut self.market_forecaster),
+                    ("Status files folder", "market_status_dir", market::DEFAULT_STATUS_DIR, &mut self.market_status_dir),
+                ] {
+                    ui.horizontal(|ui| {
+                        ui.label(label);
+                        let r = ui.add(egui::TextEdit::singleline(value).hint_text(hint).desired_width(420.0));
+                        if r.lost_focus() {
+                            self.db.set_setting(key, value.trim());
+                            market_changed = true;
+                        }
+                    });
+                }
+                if market_changed {
+                    self.apply_market();
+                }
+                ui.label(RichText::new("Only these two programs are ever run. Prices younger than 10 minutes are reused, to save your 25 Alpha Vantage requests a day. The morning briefing includes the last saved data.").size(12.0).color(MUTED));
 
                 ui.add_space(8.0);
                 caption(ui, "Search past chats by meaning");

@@ -70,6 +70,7 @@ Jarvis can look up live data (toggle in **Settings**). No API keys needed:
 | Weather | "What's the weather in Belton this week?" | Open-Meteo |
 | Stocks | "How is AAPL doing today?" | Yahoo Finance (unofficial; some exchanges delayed) |
 | Crypto | "Price of BTC and ETH?" | Coinbase Exchange |
+| My portfolio & forecasts | "Give me the rundown" | Your Portfolio Management and Crypto Forecaster apps |
 
 | Google Calendar | "What's on my calendar this week?" | Google Calendar API (read-only) |
 | Google Contacts | "What's Mike's phone number?" | Google People API (read-only) |
@@ -79,6 +80,29 @@ Code: `src/tools.rs`, `src/google.rs`, `src/web.rs`.
 Web search setup: get a free key at app.tavily.com (no credit card) and paste it in Settings → Web search. The key is saved in `%APPDATA%\PersonalAssistant\tavily_key.txt`.
 
 Monthly usage: Jarvis reads your real count from Tavily after each search (and at startup), shows it in Settings, and pops up an alert at 75%, 90% and 100% of the monthly limit. At 100% it stops searching until the 1st. Usage is cached in `tavily_usage.json` in the same folder. After pulling new code, close Jarvis and double-click **Rebuild.cmd**.
+
+## Market rundown (Portfolio Management + Crypto Forecaster)
+
+Say **"Hey Jarvis, give me the rundown"** (or "how's my portfolio doing?", "what does my forecaster say?").
+
+1. Jarvis runs both apps' update-only mode at the same time, with no windows:
+   `portfolio-management.exe --update` and the forecaster's `run_auto.py`. This takes about 1-3 minutes,
+   mostly the 13-second pauses between stocks.
+2. It reads the two status files they write to `C:\vtech-software\shared\status\`
+   (`portfolio.json`, `crypto-forecaster.json`). All the numbers are calculated by the apps and by Jarvis's code, not by the AI.
+3. The AI turns them into a short spoken rundown: portfolio value and today's change, biggest mover,
+   and for each coin the expected size of the next 24 hours' move, its Calm/Normal/Turbulent gauge, and
+   how often the forecast range held this week. It never calls up or down unless the forecaster has a proven direction model.
+
+- A status file younger than 10 minutes is reused instead of updating again (saves your 25 Alpha Vantage requests a day).
+  Say "quick rundown" or "without updating" to read the last saved data instantly.
+- Only those two programs are ever run; the AI can only choose whether to update. The forecaster is run with the
+  same Python as its hourly scheduled task.
+- Updates that hang are stopped after 6 minutes; old or missing prices and failed updates are mentioned in the rundown.
+- The morning briefing includes the last saved portfolio and forecast data (no update, so it stays fast).
+- **Settings → Market rundown:** turn it on/off and change the three paths if you move things.
+
+Code: `src/market.rs`.
 
 ## Connecting Google (one-time)
 

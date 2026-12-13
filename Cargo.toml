@@ -1,6 +1,6 @@
 [package]
 name = "personal-assistant"
-version = "0.12.2"
+version = "0.13.0"
 edition = "2021"
 description = "Local personal digital assistant: chat window + Ollama + SQLite memory"
 authors = ["V-tech Software LLC"]

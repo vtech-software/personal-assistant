@@ -120,6 +120,9 @@ pub fn definitions() -> Value {
             }
         }));
     }
+    if crate::market::enabled() {
+        defs.as_array_mut().unwrap().push(crate::market::definition());
+    }
     if crate::recall::ready() {
         defs.as_array_mut().unwrap().push(json!({
             "type": "function",
@@ -182,6 +185,7 @@ pub fn label(name: &str) -> &'static str {
         "web_search" => "Searching the web…",
         "read_webpage" => "Reading a web page…",
         "search_past_chats" => "Searching past chats…",
+        "get_market_rundown" => "Updating your portfolio and forecasts…",
         _ => "Working…",
     }
 }
@@ -197,6 +201,7 @@ pub fn execute(name: &str, args: &Value) -> String {
         "web_search" => crate::web::search(args),
         "read_webpage" => crate::web::read_page(args),
         "search_past_chats" => crate::recall::tool(crate::ollama::BASE, args),
+        "get_market_rundown" => crate::market::rundown(args["update"].as_bool().unwrap_or(true)),
         other => Err(format!("unknown tool {other}")),
     };
     match result {

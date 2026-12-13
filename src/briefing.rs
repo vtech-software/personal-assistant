@@ -7,6 +7,8 @@ pub struct Request {
     pub stocks: Vec<String>,
     pub crypto: Vec<String>,
     pub news_topics: Vec<String>,
+    /// Add the last saved portfolio and forecaster data (no updates, so it's instant).
+    pub market: bool,
 }
 
 /// Collects the briefing data (runs on a background thread). Returns JSON text.
@@ -30,6 +32,11 @@ pub fn gather(req: Request) -> String {
     if !req.stocks.is_empty() {
         data.insert("stocks".into(), crate::tools::stocks(&req.stocks));
     }
+    if req.market {
+        if let Ok(m) = crate::market::rundown(false) {
+            data.insert("my_portfolio_and_crypto_forecasts".into(), m);
+        }
+    }
     if crate::web::search_enabled() && !req.news_topics.is_empty() {
         let mut news = Vec::new();
         for topic in req.news_topics.iter().take(3) {
@@ -49,7 +56,10 @@ pub fn instructions(user_name: &str) -> String {
          2. **Weather** — now, today's high/low, rain chance, and one practical tip (jacket, umbrella…).\n\
          3. **Today & tomorrow** — calendar events with times; say so if there are none.\n\
          4. **Markets** — each crypto and stock with price and % change; note anything that moved more than 3%.\n\
-         5. **News** — for each topic, 1–2 headlines with a one-line summary and the link.\n\
+         5. **My portfolio & forecasts** — total value and today's change, biggest mover, and for each \
+         forecaster coin the expected 24-hour move size, its gauge and how often the range held this week \
+         (never call a direction unless one is given); mention if the data is old.\n\
+         6. **News** — for each topic, 1–2 headlines with a one-line summary and the link.\n\
          Leave out any section whose data is missing, and mention briefly if something failed to load. \
          Use only the DATA; do not invent numbers, events or news."
     )
