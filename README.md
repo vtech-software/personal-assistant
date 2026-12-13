@@ -41,6 +41,7 @@ room for context), and builds the app. Then run:
   Every chat sees these facts. View or remove them under **Memory**.
 - **Model** dropdown lists every model installed in Ollama (`ollama pull <name>` to add more).
 - **Settings** lets you rename the assistant.
+- **Go to sleep (free the video card for gaming):** type or say **"Jarvis, go to sleep"** (also `/sleep`, "Jarvis, release the GPU" or "gaming mode"). Jarvis unloads every Ollama model from the video card and beeps; the status line shows how much memory was freed. The microphone keeps listening (speech-to-text runs on the CPU), so the next question — typed or "Hey Jarvis, …" — wakes it. The first answer after waking takes a few extra seconds while the model loads again.
 
 ## Voice ("Hey Jarvis")
 

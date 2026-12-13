@@ -285,6 +285,9 @@ struct App {
     gpu: gpu::GpuInfo,
     gpu_rx: Option<Receiver<gpu::GpuInfo>>,
     gpu_at: Option<Instant>,
+    // "Jarvis, go to sleep": models unloaded from the video card until the next question
+    sleeping: bool,
+    sleep_rx: Option<Receiver<Result<u64, String>>>,
 }
 
 impl App {
@@ -379,6 +382,8 @@ impl App {
             gpu: gpu::GpuInfo::default(),
             gpu_rx: None,
             gpu_at: None,
+            sleeping: false,
+            sleep_rx: None,
         };
         app.think_typed = app.db.get_setting("think_typed").as_deref() == Some("1");
         ollama::warm_up(OLLAMA_URL, &app.model);
@@ -715,6 +720,13 @@ impl App {
             return;
         }
 
+        if ollama::is_sleep_command(&text, &self.assistant_name) {
+            self.go_to_sleep(ctx);
+            return;
+        }
+        // Any other question wakes Jarvis; Ollama loads the model again by itself.
+        let waking = std::mem::take(&mut self.sleeping);
+
         let conv_id = match self.current {
             Some(id) => id,
             None => {
@@ -747,7 +759,7 @@ impl App {
         self.rx = Some(rx);
         self.partial.clear();
         self.partial_tools.clear();
-        self.status = "Thinking…".into();
+        self.status = if waking { "Waking up — loading the model (a few seconds)…".into() } else { "Thinking…".into() };
         self.scroll_to_bottom = true;
         // Voice questions always get a quick answer; typed ones follow the Settings choice.
         let quick = from_voice || !self.think_typed;
@@ -859,6 +871,41 @@ impl App {
         } else {
             "Voice off — microphone released".into()
         };
+    }
+
+    /// "Jarvis, go to sleep": unload every Ollama model so games can use the video card memory.
+    /// The microphone keeps listening (Whisper runs on the CPU), so "Hey Jarvis" still wakes it.
+    fn go_to_sleep(&mut self, ctx: &egui::Context) {
+        if self.sleep_rx.is_some() {
+            return;
+        }
+        self.sleeping = true;
+        self.status = "Going to sleep — releasing video card memory…".into();
+        let (tx, rx) = channel();
+        self.sleep_rx = Some(rx);
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(ollama::unload_all(OLLAMA_URL));
+            ctx.request_repaint();
+        });
+    }
+
+    fn poll_sleep(&mut self) {
+        let Some(rx) = &self.sleep_rx else { return };
+        let Ok(res) = rx.try_recv() else { return };
+        self.sleep_rx = None;
+        self.gpu_at = None; // refresh the memory meter now
+        match res {
+            Ok(mb) => {
+                voice::beep(440.0, 180);
+                let freed = if mb > 0 { format!("freed {} of video memory", gpu::gb(mb)) } else { "video memory is free".into() };
+                self.status = format!("Asleep — {freed}. Ask me anything (or say \"Hey {}\") to wake me.", self.assistant_name);
+            }
+            Err(e) => {
+                self.sleeping = false;
+                self.status = format!("Couldn't go to sleep: {e}");
+            }
+        }
     }
 
     fn poll_voice(&mut self, ctx: &egui::Context) {
@@ -1111,7 +1158,8 @@ impl App {
             }
         }
         let wait = if self.index_last > 0 { Duration::from_secs(1) } else { Duration::from_secs(30) };
-        if self.recall_ready && self.index_rx.is_none() && !self.is_busy() && self.index_at.elapsed() > wait {
+        // While asleep, don't index: it would load the search model back onto the video card.
+        if self.recall_ready && !self.sleeping && self.index_rx.is_none() && !self.is_busy() && self.index_at.elapsed() > wait {
             self.index_at = Instant::now();
             let (tx, rx) = channel();
             self.index_rx = Some(rx);
@@ -2577,6 +2625,7 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_background(ctx);
         self.poll_voice(ctx);
+        self.poll_sleep();
         self.poll_gpu(ctx);
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, egui::Key::M)) {
             self.toggle_voice(ctx);

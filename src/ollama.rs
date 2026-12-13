@@ -324,3 +324,76 @@ pub fn warm_up(base: &str, model: &str) {
         }
     });
 }
+
+/// Unloads every model Ollama has loaded (chat model, search model, …) so the
+/// video card memory is free for games. Returns the MB released.
+/// The next question loads the model again by itself.
+pub fn unload_all(base: &str) -> Result<u64, String> {
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let ps: Value = client
+        .get(format!("{base}/api/ps"))
+        .send()
+        .map_err(|_| "Could not reach Ollama".to_string())?
+        .json()
+        .map_err(|e| e.to_string())?;
+    let mut freed_mb = 0;
+    for m in ps["models"].as_array().cloned().unwrap_or_default() {
+        let Some(name) = m["name"].as_str() else { continue };
+        // keep_alive 0 = "unload now". Embedding models need /api/embed, chat models /api/generate;
+        // try generate first and fall back.
+        let ok = client
+            .post(format!("{base}/api/generate"))
+            .json(&json!({ "model": name, "keep_alive": 0 }))
+            .send()
+            .map(|r| r.status().is_success())
+            .unwrap_or(false);
+        if !ok {
+            let _ = client
+                .post(format!("{base}/api/embed"))
+                .json(&json!({ "model": name, "input": [], "keep_alive": 0 }))
+                .send();
+        }
+        freed_mb += m["size_vram"].as_u64().unwrap_or(0) / 1_048_576;
+    }
+    Ok(freed_mb)
+}
+
+/// "go to sleep", "Jarvis, go to sleep", "/sleep", … — typed or spoken.
+/// `name` is the assistant's name so a typed "Jarvis, go to sleep" also counts.
+pub fn is_sleep_command(text: &str, name: &str) -> bool {
+    let t: String = text
+        .chars()
+        .map(|c| if c.is_alphanumeric() || c == '/' { c } else { ' ' })
+        .collect::<String>()
+        .to_lowercase();
+    let name = name.to_lowercase();
+    let words: Vec<&str> = t
+        .split_whitespace()
+        .filter(|w| !matches!(*w, "hey" | "ok" | "okay" | "please" | "now" | "jarvis") && *w != name)
+        .collect();
+    matches!(
+        words.join(" ").as_str(),
+        "/sleep" | "sleep" | "go to sleep" | "time to sleep" | "go sleep" | "goodnight" | "good night"
+            | "free the gpu" | "free up the gpu" | "release the gpu" | "release memory" | "release the memory"
+            | "release your memory" | "free up memory" | "gaming mode"
+    )
+}
+
+#[cfg(test)]
+mod sleep_tests {
+    use super::is_sleep_command;
+
+    #[test]
+    fn hears_sleep() {
+        assert!(is_sleep_command("Go to sleep.", "Jarvis"));
+        assert!(is_sleep_command("Jarvis, go to sleep", "Jarvis"));
+        assert!(is_sleep_command("Hey Jarvis go to sleep now", "Jarvis"));
+        assert!(is_sleep_command("/sleep", "Jarvis"));
+        assert!(is_sleep_command("Friday, release the GPU", "Friday"));
+        assert!(!is_sleep_command("How much sleep should I get?", "Jarvis"));
+        assert!(!is_sleep_command("Remind me to go to sleep at 10", "Jarvis"));
+    }
+}
