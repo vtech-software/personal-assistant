@@ -1,6 +1,6 @@
 // Spoken replies: Piper text-to-speech (local, runs on this PC) played through the default output.
 // Sentences are spoken as soon as the model writes them, so Jarvis starts talking quickly.
-// © 2026 V-tech Software LLC. All rights reserved.
+// © 2026 V-tech Software LLC. Licensed under the MIT License.
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SizedSample};

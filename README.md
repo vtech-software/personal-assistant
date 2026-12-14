@@ -3,7 +3,7 @@
 A private, local AI assistant for Windows: a chat window (Rust + egui) that talks to
 Ollama on your GPU and keeps its memory in SQLite.
 
-© 2026 V-tech Software LLC. All rights reserved.
+© 2026 V-tech Software LLC. Licensed under the MIT License.
 
 ## Setup
 

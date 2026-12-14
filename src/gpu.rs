@@ -1,5 +1,5 @@
 // Video card memory meter: total/used from nvidia-smi, and what each Ollama model holds.
-// © 2026 V-tech Software LLC. All rights reserved.
+// © 2026 V-tech Software LLC. Licensed under the MIT License.
 
 use serde_json::Value;
 use std::process::Command;

@@ -1,5 +1,5 @@
 // Jarvis — personal assistant: local Ollama model, SQLite memory, live tools.
-// © 2026 V-tech Software LLC. All rights reserved.
+// © 2026 V-tech Software LLC. Licensed under the MIT License.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod autostart;
@@ -2529,7 +2529,7 @@ impl App {
 
                 ui.separator();
                 ui.label(RichText::new(format!("Database: {}", db::db_path().display())).size(12.0).color(MUTED));
-                ui.label(RichText::new("© 2026 V-tech Software LLC. All rights reserved.").size(12.0).color(MUTED));
+                ui.label(RichText::new("© 2026 V-tech Software LLC. Licensed under the MIT License.").size(12.0).color(MUTED));
             });
         });
         self.show_settings = open;

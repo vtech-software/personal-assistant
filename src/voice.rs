@@ -1,6 +1,6 @@
 // Voice input: microphone capture (cpal) + local speech-to-text (whisper.cpp via whisper-rs).
 // Everything runs on this PC; no audio leaves the machine.
-// © 2026 V-tech Software LLC. All rights reserved.
+// © 2026 V-tech Software LLC. Licensed under the MIT License.
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SizedSample};

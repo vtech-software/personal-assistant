@@ -8,7 +8,7 @@ fn main() {
             .set("ProductName", "Jarvis")
             .set("FileDescription", "Jarvis personal assistant")
             .set("CompanyName", "V-tech Software LLC")
-            .set("LegalCopyright", "© 2026 V-tech Software LLC. All rights reserved.");
+            .set("LegalCopyright", "© 2026 V-tech Software LLC. Licensed under the MIT License.");
         if let Err(e) = res.compile() {
             panic!("Could not embed the icon into the .exe: {e}");
         }
