@@ -1,6 +1,6 @@
 [package]
 name = "personal-assistant"
-version = "0.13.0"
+version = "0.14.0"
 edition = "2021"
 description = "Local personal digital assistant: chat window + Ollama + SQLite memory"
 authors = ["V-tech Software LLC"]
@@ -16,6 +16,8 @@ sha2 = "0.10"
 base64 = "0.22"
 rand = "0.8"
 webbrowser = "1"
+# Phone access: small built-in web server (local only; Tailscale publishes it)
+tiny_http = "0.12"
 egui_extras = { version = "0.31", features = ["image", "datepicker", "serde"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 egui_commonmark = { version = "0.20", default-features = false, features = ["pulldown_cmark"] }

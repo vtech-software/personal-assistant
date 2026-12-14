@@ -43,6 +43,21 @@ room for context), and builds the app. Then run:
 - **Settings** lets you rename the assistant.
 - **Go to sleep (free the video card for gaming):** type or say **"Jarvis, go to sleep"** (also `/sleep`, "Jarvis, release the GPU" or "gaming mode"). Jarvis unloads every Ollama model from the video card and beeps; the status line shows how much memory was freed. The microphone keeps listening (speech-to-text runs on the CPU), so the next question — typed or "Hey Jarvis, …" — wakes it. The first answer after waking takes a few extra seconds while the model loads again.
 
+## Phone access (through Tailscale)
+
+Use Jarvis from your iPhone anywhere, privately. Jarvis serves a phone-friendly chat page on this PC only (`127.0.0.1:8765`); **Tailscale** makes it reachable, encrypted, from your own devices and nobody else's.
+
+One-time setup:
+1. Install Tailscale on this PC (https://tailscale.com/download/windows) and on your phone, signed in with the **same account**.
+2. In Command Prompt on this PC run: `tailscale serve --bg 8765`. It prints your private address, like `https://your-pc.your-tailnet.ts.net`. (If it asks you to enable HTTPS for your tailnet, open the link it shows and click Enable, then run the command again.)
+3. On the phone, with Tailscale on, open that address in Safari and tap **Share → Add to Home Screen**.
+
+What you get: the same chats, memory and live tools as the PC window (chats started on the phone show up on the PC and vice versa), `/remember`, "go to sleep", and an optional **read replies aloud** button. To talk instead of typing, use the 🎤 on the iPhone keyboard.
+
+Settings → **Phone access**: turn it on or off, and set an optional PIN that the phone asks for once. The PC must be on and awake with Jarvis running.
+
+Code: `src/phone.rs` (server), `src/phone.html` (the page).
+
 ## Voice ("Hey Jarvis")
 
 Talk to Jarvis hands-free through your headset; typing still works the same.

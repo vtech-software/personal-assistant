@@ -10,6 +10,7 @@ mod gpu;
 mod market;
 mod ollama;
 mod panel;
+mod phone;
 mod recall;
 mod tools;
 mod tts;
@@ -288,6 +289,11 @@ struct App {
     // "Jarvis, go to sleep": models unloaded from the video card until the next question
     sleeping: bool,
     sleep_rx: Option<Receiver<Result<u64, String>>>,
+    // phone access (built-in web page, reached through Tailscale)
+    phone_on: bool,
+    phone_pin: String,
+    phone_error: Option<String>,
+    phone_at: Instant,
 }
 
 impl App {
@@ -384,6 +390,10 @@ impl App {
             gpu_at: None,
             sleeping: false,
             sleep_rx: None,
+            phone_on: true,
+            phone_pin: String::new(),
+            phone_error: None,
+            phone_at: Instant::now() - Duration::from_secs(60),
         };
         app.think_typed = app.db.get_setting("think_typed").as_deref() == Some("1");
         ollama::warm_up(OLLAMA_URL, &app.model);
@@ -424,6 +434,13 @@ impl App {
         app.sync_usage_in_background(&cc.egui_ctx);
         app.refresh_live(&cc.egui_ctx);
         app.restart_listener(&cc.egui_ctx);
+        app.phone_on = app.db.get_setting("phone_on").as_deref() != Some("0");
+        app.phone_pin = app.db.get_setting("phone_pin").unwrap_or_default();
+        app.push_phone_snapshot();
+        if let Err(e) = phone::start(cc.egui_ctx.clone()) {
+            tts::log(&e);
+            app.phone_error = Some(e);
+        }
         Ok(app)
     }
 
@@ -888,6 +905,43 @@ impl App {
             let _ = tx.send(ollama::unload_all(OLLAMA_URL));
             ctx.request_repaint();
         });
+    }
+
+    /// Gives the phone page what it needs (prompt, model, settings).
+    fn push_phone_snapshot(&mut self) {
+        self.phone_at = Instant::now();
+        phone::update(phone::Snapshot {
+            enabled: self.phone_on,
+            pin: self.phone_pin.clone(),
+            assistant_name: self.assistant_name.clone(),
+            model: self.model.clone(),
+            use_tools: self.use_tools,
+            system_prompt: self.system_prompt(),
+        });
+    }
+
+    /// Keeps the phone page up to date, and picks up chats, memories and sleep/wake from the phone.
+    fn poll_phone(&mut self) {
+        if self.phone_at.elapsed() > Duration::from_secs(2) {
+            self.push_phone_snapshot();
+        }
+        if phone::SLEPT.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            self.sleeping = true;
+            self.gpu_at = None;
+            self.status = "Asleep (from your phone). Ask me anything to wake me.".into();
+        }
+        if phone::WOKE.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            self.sleeping = false;
+        }
+        if phone::CHANGED.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            self.conversations = self.db.conversations().unwrap_or_default();
+            self.facts = self.db.facts().unwrap_or_default();
+            if !self.is_busy() {
+                if let Some(id) = self.current {
+                    self.messages = self.db.messages(id).unwrap_or_default();
+                }
+            }
+        }
     }
 
     fn poll_sleep(&mut self) {
@@ -2270,6 +2324,49 @@ impl App {
                 }
 
                 ui.add_space(8.0);
+                caption(ui, "Phone access (through Tailscale)");
+                if ui
+                    .checkbox(&mut self.phone_on, "Let my phone use Jarvis")
+                    .on_hover_text("Serves a phone-friendly chat page on this PC only. Tailscale makes it reachable from your own devices.")
+                    .changed()
+                {
+                    self.set("phone_on", if self.phone_on { "1" } else { "0" });
+                    self.push_phone_snapshot();
+                }
+                egui::Grid::new("phone").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                    ui.label("PIN (optional)");
+                    if ui
+                        .add(egui::TextEdit::singleline(&mut self.phone_pin).password(true).hint_text("e.g. 4–8 digits"))
+                        .on_hover_text("If set, the phone asks for it once. Leave empty to rely on Tailscale alone.")
+                        .lost_focus()
+                    {
+                        let pin = self.phone_pin.trim().to_string();
+                        self.phone_pin = pin.clone();
+                        self.set("phone_pin", &pin);
+                        self.push_phone_snapshot();
+                    }
+                    ui.end_row();
+                });
+                if let Some(e) = &self.phone_error {
+                    ui.colored_label(RED, e);
+                } else {
+                    ui.label(
+                        RichText::new(format!(
+                            "One-time setup: install Tailscale on this PC and your phone (same account), then run \
+                             in Command Prompt:  {}  It prints your private https:// address; open it on your phone \
+                             and choose Add to Home Screen.",
+                            phone::serve_command()
+                        ))
+                        .small()
+                        .color(MUTED),
+                    );
+                    if ui.small_button("Copy command").clicked() {
+                        ui.ctx().copy_text(phone::serve_command());
+                        self.status = "Copied. Paste it into Command Prompt".into();
+                    }
+                }
+
+                ui.add_space(8.0);
                 caption(ui, "Tools");
                 if ui.checkbox(&mut self.use_tools, "Live tools (web, weather, stocks, crypto, Google)").changed() {
                     self.set("use_tools", if self.use_tools { "1" } else { "0" });
@@ -2626,6 +2723,7 @@ impl eframe::App for App {
         self.poll_background(ctx);
         self.poll_voice(ctx);
         self.poll_sleep();
+        self.poll_phone();
         self.poll_gpu(ctx);
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, egui::Key::M)) {
             self.toggle_voice(ctx);

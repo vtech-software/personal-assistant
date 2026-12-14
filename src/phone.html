@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Jarvis">
+<meta name="theme-color" content="#0E1320">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="icon" href="/icon.png">
+<link rel="manifest" href="/manifest.webmanifest">
+<title>Jarvis</title>
+<style>
+  :root {
+    --bg: #0E1320; --panel: #12182A; --card: #151C2C; --hover: #1C2538;
+    --border: #222B3D; --text: #E6EAF2; --soft: #C3CADB; --muted: #8A95AB;
+    --accent: #3D7BF5; --green: #3FB98A; --red: #F07A6A;
+    --safe-t: env(safe-area-inset-top); --safe-b: env(safe-area-inset-bottom);
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
+  body { display: flex; flex-direction: column; height: 100dvh; }
+  button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+
+  header { display: flex; align-items: center; gap: 8px; padding: calc(var(--safe-t) + 8px) 12px 8px;
+    background: var(--panel); border-bottom: 1px solid var(--border); }
+  header .title { flex: 1; min-width: 0; }
+  header .name { font-weight: 650; font-size: 17px; }
+  header .sub { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .icon-btn { width: 40px; height: 40px; border-radius: 10px; display: grid; place-items: center; color: var(--soft); }
+  .icon-btn:active { background: var(--hover); }
+  .icon-btn svg { width: 22px; height: 22px; }
+  .icon-btn.on { color: var(--accent); }
+
+  main { flex: 1; overflow-y: auto; padding: 14px 12px 8px; -webkit-overflow-scrolling: touch; }
+  .empty { margin: 18vh auto 0; text-align: center; color: var(--muted); max-width: 300px; }
+  .empty img { width: 64px; height: 64px; border-radius: 16px; margin-bottom: 10px; }
+  .empty h2 { color: var(--text); font-size: 20px; margin: 0 0 6px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 16px; }
+  .chip { padding: 8px 12px; border: 1px solid var(--border); border-radius: 999px; background: var(--card);
+    color: var(--soft); font-size: 14px; }
+
+  .msg { margin: 0 0 14px; display: flex; }
+  .msg.user { justify-content: flex-end; }
+  .bubble { max-width: 88%; padding: 10px 13px; border-radius: 16px; overflow-wrap: anywhere; }
+  .user .bubble { background: var(--accent); color: #fff; border-bottom-right-radius: 5px; white-space: pre-wrap; }
+  .assistant .bubble { background: var(--card); border: 1px solid var(--border); border-bottom-left-radius: 5px; }
+  .bubble p { margin: 0 0 8px; } .bubble p:last-child { margin-bottom: 0; }
+  .bubble ul, .bubble ol { margin: 4px 0 8px; padding-left: 22px; }
+  .bubble h1, .bubble h2, .bubble h3 { font-size: 16px; margin: 10px 0 6px; }
+  .bubble a { color: #8DB4FF; }
+  .bubble code { background: #0B0F19; padding: 1px 5px; border-radius: 5px; font-size: 14px; }
+  .bubble pre { background: #0B0F19; padding: 10px; border-radius: 8px; overflow-x: auto; }
+  .bubble pre code { padding: 0; }
+  .bubble table { border-collapse: collapse; font-size: 14px; margin: 6px 0; display: block; overflow-x: auto; }
+  .bubble th, .bubble td { border: 1px solid var(--border); padding: 4px 8px; text-align: left; }
+  .status { color: var(--muted); font-size: 13px; margin: -6px 0 12px 4px; }
+  .dots::after { content: "…"; animation: blink 1.2s infinite; } @keyframes blink { 50% { opacity: .2 } }
+  .error { color: var(--red); }
+
+  footer { padding: 8px 10px calc(var(--safe-b) + 8px); background: var(--panel); border-top: 1px solid var(--border); }
+  .composer { display: flex; align-items: flex-end; gap: 8px; }
+  textarea { flex: 1; resize: none; max-height: 140px; min-height: 44px; padding: 11px 14px; border-radius: 22px;
+    border: 1px solid var(--border); background: var(--card); color: var(--text); font: inherit; outline: none; }
+  textarea:focus { border-color: var(--accent); }
+  .send { width: 44px; height: 44px; border-radius: 50%; background: var(--accent); color: #fff; display: grid; place-items: center; flex: none; }
+  .send:disabled { opacity: .4; }
+  .send svg { width: 20px; height: 20px; }
+  .hint { font-size: 11px; color: var(--muted); text-align: center; margin-top: 6px; }
+
+  .drawer-bg { position: fixed; inset: 0; background: rgba(0,0,0,.5); opacity: 0; pointer-events: none; transition: opacity .2s; z-index: 10; }
+  .drawer { position: fixed; top: 0; bottom: 0; left: 0; width: min(84vw, 340px); background: var(--panel);
+    border-right: 1px solid var(--border); transform: translateX(-100%); transition: transform .22s; z-index: 11;
+    display: flex; flex-direction: column; padding-top: var(--safe-t); }
+  .open .drawer { transform: none; } .open .drawer-bg { opacity: 1; pointer-events: auto; }
+  .drawer h3 { margin: 14px 16px 8px; font-size: 13px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
+  .newchat { margin: 12px 12px 4px; padding: 11px; border-radius: 12px; background: var(--accent); color: #fff; font-weight: 600; }
+  .list { overflow-y: auto; flex: 1; padding: 0 8px calc(var(--safe-b) + 8px); }
+  .item { display: block; width: 100%; text-align: left; padding: 10px 10px; border-radius: 10px; color: var(--soft);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .item.active { background: var(--hover); color: var(--text); }
+
+  .pin { position: fixed; inset: 0; background: var(--bg); display: none; place-items: center; z-index: 20; padding: 24px; }
+  .pin.show { display: grid; }
+  .pin .box { width: 100%; max-width: 320px; text-align: center; }
+  .pin input { width: 100%; font-size: 24px; text-align: center; letter-spacing: .3em; padding: 12px; margin: 14px 0;
+    border-radius: 12px; border: 1px solid var(--border); background: var(--card); color: var(--text); }
+  .pin button { width: 100%; padding: 12px; border-radius: 12px; background: var(--accent); color: #fff; font-weight: 600; }
+</style>
+</head>
+<body>
+<header>
+  <button class="icon-btn" id="menuBtn" aria-label="Chats">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+  </button>
+  <div class="title"><div class="name" id="name">Jarvis</div><div class="sub" id="sub">New chat</div></div>
+  <button class="icon-btn" id="speakBtn" aria-label="Read replies aloud">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></svg>
+  </button>
+  <button class="icon-btn" id="newBtn" aria-label="New chat">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+  </button>
+</header>
+
+<main id="main"></main>
+
+<footer>
+  <div class="composer">
+    <textarea id="input" rows="1" placeholder="Message Jarvis" enterkeyhint="send"></textarea>
+    <button class="send" id="sendBtn" aria-label="Send" disabled>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+    </button>
+  </div>
+  <div class="hint">Tip: tap the 🎤 on your keyboard to talk instead of typing.</div>
+</footer>
+
+<div class="drawer-bg" id="drawerBg"></div>
+<nav class="drawer">
+  <button class="newchat" id="newBtn2">+ New chat</button>
+  <h3>Recent chats</h3>
+  <div class="list" id="list"></div>
+</nav>
+
+<div class="pin" id="pin">
+  <div class="box">
+    <h2>Enter your PIN</h2>
+    <div style="color:var(--muted)">Set in Jarvis → Settings → Phone access on your PC.</div>
+    <input id="pinInput" type="password" inputmode="numeric" autocomplete="off">
+    <button id="pinBtn">Unlock</button>
+    <div class="error" id="pinErr" style="margin-top:10px"></div>
+  </div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const store = {
+  get: (k, d) => { try { const v = localStorage.getItem(k); return v === null ? d : v; } catch { return d; } },
+  set: (k, v) => { try { localStorage.setItem(k, v); } catch {} },
+};
+let chat = null;          // current conversation id
+let busy = false;
+let speak = store.get("speak", "0") === "1";
+let assistantName = "Jarvis";
+
+// ---------- server calls
+async function api(path, opts = {}) {
+  opts.headers = Object.assign({ "X-Pin": store.get("pin", "") }, opts.headers || {});
+  const r = await fetch(path, opts);
+  if (r.status === 401) { showPin(); throw new Error("PIN needed"); }
+  if (!r.ok) {
+    let msg = "Error " + r.status;
+    try { msg = (await r.json()).error || msg; } catch {}
+    throw new Error(msg);
+  }
+  return r;
+}
+
+// ---------- tiny Markdown renderer (escapes everything first)
+function esc(s) { return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+function inline(s) {
+  return s
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>")
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
+    .replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>');
+}
+function md(src) {
+  const lines = esc(src).split("\n");
+  let html = "", i = 0;
+  while (i < lines.length) {
+    let l = lines[i];
+    if (/^```/.test(l)) {
+      let code = []; i++;
+      while (i < lines.length && !/^```/.test(lines[i])) code.push(lines[i++]);
+      i++; html += "<pre><code>" + code.join("\n") + "</code></pre>"; continue;
+    }
+    if (/^\s*\|.*\|\s*$/.test(l) && i + 1 < lines.length && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1])) {
+      const row = (r) => r.trim().replace(/^\||\|$/g, "").split("|").map((c) => inline(c.trim()));
+      html += "<table><tr>" + row(l).map((c) => "<th>" + c + "</th>").join("") + "</tr>";
+      i += 2;
+      while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) html += "<tr>" + row(lines[i++]).map((c) => "<td>" + c + "</td>").join("") + "</tr>";
+      html += "</table>"; continue;
+    }
+    let h = l.match(/^(#{1,4})\s+(.*)/);
+    if (h) { html += "<h3>" + inline(h[2]) + "</h3>"; i++; continue; }
+    if (/^\s*([-*•])\s+/.test(l)) {
+      html += "<ul>";
+      while (i < lines.length && /^\s*([-*•])\s+/.test(lines[i])) html += "<li>" + inline(lines[i++].replace(/^\s*[-*•]\s+/, "")) + "</li>";
+      html += "</ul>"; continue;
+    }
+    if (/^\s*\d+[.)]\s+/.test(l)) {
+      html += "<ol>";
+      while (i < lines.length && /^\s*\d+[.)]\s+/.test(lines[i])) html += "<li>" + inline(lines[i++].replace(/^\s*\d+[.)]\s+/, "")) + "</li>";
+      html += "</ol>"; continue;
+    }
+    if (!l.trim()) { i++; continue; }
+    let para = [];
+    while (i < lines.length && lines[i].trim() && !/^(```|#{1,4}\s|\s*[-*•]\s|\s*\d+[.)]\s|\s*\|)/.test(lines[i])) para.push(lines[i++]);
+    if (!para.length) para.push(lines[i++]);
+    html += "<p>" + inline(para.join("<br>")) + "</p>";
+  }
+  return html;
+}
+
+// ---------- drawing
+const main = $("main");
+function nearBottom() { return main.scrollHeight - main.scrollTop - main.clientHeight < 120; }
+function toBottom() { main.scrollTop = main.scrollHeight; }
+
+function emptyState() {
+  main.innerHTML = `<div class="empty"><img src="/icon.png" alt=""><h2>Hi, I'm ${esc(assistantName)}</h2>
+    <div>Running on your PC, reached privately through Tailscale.</div>
+    <div class="chips">
+      <button class="chip">What's the weather today?</button>
+      <button class="chip">What's on my calendar?</button>
+      <button class="chip">Give me the rundown</button>
+      <button class="chip">Go to sleep</button>
+    </div></div>`;
+  main.querySelectorAll(".chip").forEach((c) => c.onclick = () => { $("input").value = c.textContent; send(); });
+}
+
+function addMsg(role, text) {
+  if (main.querySelector(".empty")) main.innerHTML = "";
+  const row = document.createElement("div");
+  row.className = "msg " + role;
+  const b = document.createElement("div");
+  b.className = "bubble";
+  if (role === "user") b.textContent = text; else b.innerHTML = md(text);
+  row.appendChild(b);
+  main.appendChild(row);
+  return b;
+}
+
+function setSub(t) { $("sub").textContent = t; }
+
+// ---------- chats
+async function loadList() {
+  try {
+    const list = await (await api("/api/chats")).json();
+    $("list").innerHTML = "";
+    for (const c of list) {
+      const b = document.createElement("button");
+      b.className = "item" + (c.id === chat ? " active" : "");
+      b.textContent = c.title || "Chat";
+      b.onclick = () => { openChat(c.id, c.title); closeDrawer(); };
+      $("list").appendChild(b);
+    }
+  } catch (e) { $("list").innerHTML = `<div class="status error">${esc(e.message)}</div>`; }
+}
+
+async function openChat(id, title) {
+  chat = id; store.set("chat", String(id));
+  setSub(title || "Chat");
+  main.innerHTML = "";
+  try {
+    const msgs = await (await api("/api/chat/" + id)).json();
+    if (!msgs.length) emptyState();
+    for (const m of msgs) addMsg(m.role, m.content);
+    toBottom();
+  } catch (e) { main.innerHTML = `<div class="status error">${esc(e.message)}</div>`; }
+}
+
+function newChat() { chat = null; store.set("chat", ""); setSub("New chat"); emptyState(); closeDrawer(); }
+
+// ---------- sending
+async function send() {
+  const input = $("input");
+  const text = input.value.trim();
+  if (!text || busy) return;
+  busy = true; input.value = ""; autosize(); $("sendBtn").disabled = true;
+  stopSpeaking();
+  addMsg("user", text);
+  const bubble = addMsg("assistant", "");
+  const status = document.createElement("div");
+  status.className = "status dots"; status.textContent = "Thinking";
+  bubble.parentNode.after(status);
+  toBottom();
+
+  let reply = "", spoken = 0;
+  try {
+    const r = await api("/api/send", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ chat, text }) });
+    const reader = r.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let nl;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, nl); buf = buf.slice(nl + 1);
+        if (!line.trim()) continue;
+        const ev = JSON.parse(line);
+        if (ev.chat) { if (chat !== ev.chat) { chat = ev.chat; store.set("chat", String(chat)); setSub(text.slice(0, 40)); } }
+        if (ev.clear) { reply = ""; spoken = 0; }
+        if (ev.s) { status.textContent = ev.s; status.className = "status dots"; }
+        if (ev.c) {
+          const stick = nearBottom();
+          reply += ev.c; bubble.innerHTML = md(reply);
+          status.textContent = ""; status.className = "status";
+          if (stick) toBottom();
+          if (speak) spoken = speakSentences(reply, spoken, false);
+        }
+        if (ev.error) throw new Error(ev.error);
+      }
+    }
+    if (speak) speakSentences(reply, spoken, true);
+    if (!reply) bubble.innerHTML = '<span class="status">(no reply)</span>';
+    status.remove();
+  } catch (e) {
+    status.className = "status error"; status.textContent = e.message === "Failed to fetch"
+      ? "Can't reach your PC. Is it on, with Jarvis and Tailscale running?" : e.message;
+    if (!reply) bubble.parentNode.remove();
+  }
+  busy = false; $("sendBtn").disabled = !$("input").value.trim();
+  loadList();
+}
+
+// ---------- reading replies aloud (iPhone's built-in voice)
+function plain(t) {
+  return t.replace(/```[\s\S]*?```/g, "").replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/https?:\/\/\S+/g, "")
+    .replace(/[*_`#>|]/g, "").replace(/°F/g, " degrees").replace(/\s+/g, " ").trim();
+}
+function speakSentences(text, from, final) {
+  if (!("speechSynthesis" in window)) return from;
+  const rest = text.slice(from);
+  let cut = final ? rest.length : Math.max(rest.lastIndexOf(". "), rest.lastIndexOf("! "), rest.lastIndexOf("? "), rest.lastIndexOf("\n")) + 1;
+  if (cut <= 0) return from;
+  const say = plain(rest.slice(0, cut));
+  if (say) {
+    const u = new SpeechSynthesisUtterance(say);
+    u.rate = 1.05;
+    speechSynthesis.speak(u);
+  }
+  return from + cut;
+}
+function stopSpeaking() { if ("speechSynthesis" in window) speechSynthesis.cancel(); }
+function drawSpeak() { $("speakBtn").classList.toggle("on", speak); $("speakBtn").title = speak ? "Reading replies aloud" : "Replies are silent"; }
+
+// ---------- PIN
+function showPin() { $("pin").classList.add("show"); setTimeout(() => $("pinInput").focus(), 50); }
+$("pinBtn").onclick = async () => {
+  store.set("pin", $("pinInput").value.trim());
+  try { await api("/api/info"); $("pin").classList.remove("show"); start(); }
+  catch (e) { $("pinErr").textContent = "That PIN didn't work."; }
+};
+$("pinInput").addEventListener("keydown", (e) => { if (e.key === "Enter") $("pinBtn").click(); });
+
+// ---------- wiring
+function autosize() { const t = $("input"); t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, 140) + "px"; }
+$("input").addEventListener("input", () => { autosize(); $("sendBtn").disabled = busy || !$("input").value.trim(); });
+$("input").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } });
+$("sendBtn").onclick = send;
+$("newBtn").onclick = newChat; $("newBtn2").onclick = newChat;
+$("speakBtn").onclick = () => { speak = !speak; store.set("speak", speak ? "1" : "0"); drawSpeak(); if (!speak) stopSpeaking();
+  else if ("speechSynthesis" in window) speechSynthesis.speak(new SpeechSynthesisUtterance("")); };
+function closeDrawer() { document.body.classList.remove("open"); }
+$("menuBtn").onclick = () => { document.body.classList.add("open"); loadList(); };
+$("drawerBg").onclick = closeDrawer;
+
+async function start() {
+  drawSpeak();
+  try {
+    const info = await (await api("/api/info")).json();
+    assistantName = info.name || "Jarvis";
+    $("name").textContent = assistantName; document.title = assistantName;
+    $("input").placeholder = "Message " + assistantName;
+  } catch (e) {
+    if (e.message !== "PIN needed") { main.innerHTML = `<div class="empty"><h2>Can't connect</h2><div>${esc(e.message)}</div></div>`; }
+    return;
+  }
+  const last = parseInt(store.get("chat", ""), 10);
+  if (last > 0) {
+    const list = await (await api("/api/chats")).json();
+    const c = list.find((x) => x.id === last);
+    if (c) { openChat(c.id, c.title); return; }
+  }
+  newChat();
+}
+start();
+</script>
+</body>
+</html>
